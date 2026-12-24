@@ -286,3 +286,19 @@ struct NotebookPlan {
         return "إجابتك \(input) تختلف عن الناتج الصحيح \(q.displayAnswer). لا يمكن تحديد خطوة الخطأ من الناتج وحده؛ جرّب أسئلة التحقق داخل الشرح لمعرفة أين تعثرت."
     }
 }
+
+// Pure layout model used by the Canvas and regression tests. The grid fits
+// within the page and remains centered for narrow/wide layouts and Arabic UI.
+struct NotebookLayout {
+    let cellWidth:Double
+    let originX:Double
+    let totalWidth:Double
+    init(width:Double,columns:Int,rows:Int){
+        let safeWidth=max(1,width)
+        let count=max(1,columns)
+        let padding=min(24,safeWidth*0.08)
+        cellWidth=min(44,max(0.1,(safeWidth-padding*2)/Double(count)))
+        totalWidth=cellWidth*Double(count)
+        originX=(safeWidth-totalWidth)/2
+    }
+}

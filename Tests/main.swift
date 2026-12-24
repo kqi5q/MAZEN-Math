@@ -50,3 +50,13 @@ check(NotebookPlan.diagnosis(NotebookPlan.custom(.multiply,53,62)!,"424").contai
 check(NotebookPlan.diagnosis(NotebookPlan.custom(.add,29,38)!,"57").contains("الحمل"))
 check(NotebookPlan.diagnosis(NotebookPlan.custom(.subtract,52,38)!,"26").contains("استلاف"))
 print("Passed \(checks) total arithmetic and notebook checks")
+for width in [200.0,280.0,320.0,375.0,393.0,430.0,600.0,1024.0] {
+    for columns in 1...20 {
+        let layout=NotebookLayout(width:width,columns:columns,rows:4)
+        check(layout.cellWidth>0)
+        check(layout.originX>=0)
+        check(layout.originX+layout.totalWidth<=width+0.0001)
+        check(abs(layout.originX-(width-layout.originX-layout.totalWidth))<0.0001)
+    }
+}
+print("Passed \(checks) arithmetic, notebook and layout checks")

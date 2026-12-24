@@ -695,7 +695,7 @@ struct SettingsView:View {
                 Button{importFile=true}label:{Label("استعادة نسخة احتياطية",systemImage:"square.and.arrow.down")}
                 if !status.isEmpty{Text(status).font(.caption)}
             }
-            Section("حول التطبيق"){Text("MAZEN Math • 1.1.0");Text("يعمل محليًا، دون حساب أو اشتراك.").foregroundStyle(.secondary)}
+            Section("حول التطبيق"){Text("MAZEN Math • 1.1.1");Text("يعمل محليًا، دون حساب أو اشتراك.").foregroundStyle(.secondary)}
         }.navigationTitle("الإعدادات")
         .fileExporter(isPresented:$export,document:backup,contentType:.json,defaultFilename:"MAZEN-Math-Backup"){result in
             switch result{case .success:status="تم تصدير النسخة.";case .failure:status="فشل تصدير النسخة."}

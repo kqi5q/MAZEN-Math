@@ -6,6 +6,7 @@ private let notebookPurple=Color(red:0.45,green:0.30,blue:0.84)
 private let notebookInk=Color(red:0.15,green:0.28,blue:0.57)
 
 struct NotebookButton:View {
+    @Environment(\.colorScheme) private var scheme
     let question:Question
     var wrongAnswer:String? = nil
     var title:String="الدفتر الذكي"
@@ -25,15 +26,17 @@ struct NotebookButton:View {
         }
         .sheet(isPresented:$half){
             NotebookView(question:question,wrongAnswer:wrongAnswer,onClose:{half=false})
+                .preferredColorScheme(scheme)
                 .presentationDetents([.medium,.large]).presentationDragIndicator(.visible)
         }
         .fullScreenCover(isPresented:$full){
-            NotebookView(question:question,wrongAnswer:wrongAnswer,onClose:{full=false})
+            NotebookView(question:question,wrongAnswer:wrongAnswer,onClose:{full=false}).preferredColorScheme(scheme)
         }
     }
 }
 
 struct NotebookLaunch:View {
+    @Environment(\.colorScheme) private var scheme
     let topic:Topic
     @State private var first="53"
     @State private var second="62"
@@ -74,8 +77,8 @@ struct NotebookLaunch:View {
             Button("ملء الشاشة"){full=true}
             Button("إلغاء",role:.cancel){}
         }
-        .sheet(isPresented:$half){if let sample{NotebookView(question:sample,onClose:{half=false}).presentationDetents([.medium,.large]).presentationDragIndicator(.visible)}}
-        .fullScreenCover(isPresented:$full){if let sample{NotebookView(question:sample,onClose:{full=false})}}
+        .sheet(isPresented:$half){if let sample{NotebookView(question:sample,onClose:{half=false}).preferredColorScheme(scheme).presentationDetents([.medium,.large]).presentationDragIndicator(.visible)}}
+        .fullScreenCover(isPresented:$full){if let sample{NotebookView(question:sample,onClose:{full=false}).preferredColorScheme(scheme)}}
         .onAppear{
             if topic == .divide{first="528";second="24"}
             if topic == .subtract{first="502";second="178"}
@@ -162,9 +165,13 @@ struct NotebookView:View {
             ScrollView{
                 VStack(alignment:.leading,spacing:14){
                     if let diagnosis{
-                        VStack(alignment:.leading,spacing:6){
-                            Label("تحليل الإجابة",systemImage:"magnifyingglass").font(.headline).foregroundStyle(.orange)
-                            Text(diagnosis).font(.subheadline)
+                        DisclosureGroup {
+                            Text(diagnosis).font(.subheadline).padding(.top,7)
+                        } label:{
+                            VStack(alignment:.leading,spacing:3){
+                                Label("تحليل الإجابة",systemImage:"magnifyingglass").font(.headline).foregroundStyle(.orange)
+                                Text("إجابتك تختلف عن الناتج الصحيح؛ اضغط للتفاصيل.").font(.caption).foregroundStyle(.secondary)
+                            }
                         }.panel()
                     }
                     Text(plan.question.prompt).font(.system(.title2,design:.monospaced).bold()).frame(maxWidth:.infinity,alignment:.center).environment(\.layoutDirection,.leftToRight)
@@ -229,14 +236,14 @@ struct NotebookView:View {
                 VStack(spacing:7){
                     ProgressView(value:Double(index+1),total:Double(plan.steps.count)).tint(notebookPurple)
                     HStack(spacing:14){
-                        Button{go(max(0,index-1))}label:{Label("السابق",systemImage:"backward.end.fill").font(.caption.bold())}.disabled(index==0)
+                        Button{go(max(0,index-1),manual:true)}label:{Label("السابق",systemImage:"backward.end.fill").font(.caption.bold())}.disabled(index==0)
                         Spacer()
                         Button{
                             if complete{restart()}
                             else{playing.toggle();if !playing{speaker.pauseSpeaking(at:.immediate)}else if speechEnabled{speak()}}
                         }label:{Image(systemName:complete ? "arrow.clockwise":playing ? "pause.fill":"play.fill").font(.title2).frame(width:46,height:46).foregroundStyle(.white).background(notebookPurple,in:Circle())}.accessibilityLabel(playing ? "إيقاف مؤقت":"تشغيل")
                         Spacer()
-                        Button{go(min(plan.steps.count-1,index+1))}label:{Label("التالي",systemImage:"forward.end.fill").font(.caption.bold())}
+                        Button{go(min(plan.steps.count-1,index+1),manual:true)}label:{Label("التالي",systemImage:"forward.end.fill").font(.caption.bold())}
                             .disabled(finalStep || (checkMode && frame.checkAnswer != nil && !checked))
                     }
                 }.padding(.horizontal,16).padding(.vertical,8).background(.regularMaterial)
@@ -254,9 +261,10 @@ struct NotebookView:View {
         }
         .onDisappear{speaker.stopSpeaking(at:.immediate)}
     }
-    func go(_ next:Int){
+    func go(_ next:Int,manual:Bool=false){
         guard plan.steps.indices.contains(next) else{return}
         index=next;elapsed=0;verifyInput="";verifyMessage="";checked=false
+        if manual && !playing { elapsed=duration }
         if speechEnabled{speak()}
     }
     func restart(){go(0);playing=true;practice=nil}
@@ -285,90 +293,103 @@ struct NotebookView:View {
     }
 }
 
-struct NotebookPaper:View{
+// A single, non-scrolling drawing surface. Coordinates are always left-to-right.
+// The surrounding Arabic page remains RTL; the page's vertical scroll owns gestures.
+struct NotebookPaper:View {
     let frame:NotebookStep
     let changed:[NotebookCell]
     let revealCount:Int
-    private let cellWidth:CGFloat=32
-    private let cellHeight:CGFloat=38
-    private var columns:Int{frame.grid.map(\.count).max() ?? 1}
-    private var rows:Int{frame.grid.count}
-    private var boardWidth:CGFloat{CGFloat(columns)*cellWidth+30}
-    private var boardHeight:CGFloat{CGFloat(rows)*cellHeight+28}
+    private let cellHeight:CGFloat=35
+    private var columns:Int{max(1,frame.grid.map(\.count).max() ?? 1)}
+    private var rows:Int{max(1,frame.grid.count)}
+    private var boardHeight:CGFloat{max(120,CGFloat(rows)*cellHeight+28)}
     private var visibleCells:[NotebookCell:String]{
         var result:[NotebookCell:String]=[:],left=revealCount
-        for cell in changed{
+        for cell in changed {
+            guard frame.grid.indices.contains(cell.row),frame.grid[cell.row].indices.contains(cell.column) else{continue}
             let value=frame.grid[cell.row][cell.column],n=min(left,value.count)
             result[cell]=String(value.prefix(n));left=max(0,left-n)
         }
         return result
     }
-    func displayed(_ row:Int,_ col:Int)->String{
-        let cell=NotebookCell(row:row,column:col)
-        return visibleCells[cell] ?? frame.grid[row][col]
+    private func displayed(_ row:Int,_ col:Int)->String{
+        visibleCells[NotebookCell(row:row,column:col)] ?? frame.grid[row][col]
     }
-    func point(_ c:NotebookCell)->CGPoint{CGPoint(x:15+CGFloat(c.column)*cellWidth+cellWidth/2,y:14+CGFloat(c.row)*cellHeight+cellHeight/2)}
-    var body:some View{
-        Group{
-            if columns==1{
-                VStack(alignment:.center,spacing:20){
+    var body:some View {
+        Group {
+            if columns==1 {
+                VStack(alignment:.center,spacing:16){
                     ForEach(frame.grid.indices,id:\.self){r in
-                        Text(frame.grid[r].isEmpty ? "":displayed(r,0)).font(.system(size:r==0 ? 27:21,weight:.medium,design:.serif))
-                            .foregroundStyle(notebookInk).multilineTextAlignment(.center).frame(maxWidth:.infinity)
+                        Text(frame.grid[r].isEmpty ? "":displayed(r,0))
+                            .font(.system(size:r==0 ? 27:19,weight:.medium,design:.serif))
+                            .foregroundStyle(notebookInk).multilineTextAlignment(.center)
+                            .frame(maxWidth:.infinity)
                     }
-                }.padding(20).frame(maxWidth:.infinity).background { paper.clipShape(RoundedRectangle(cornerRadius:14)) }
-            }else{
-                ScrollView([.horizontal,.vertical],showsIndicators:true){
-                    ZStack(alignment:.topLeading){
-                        paper
-                        Canvas{context,size in
-                            for arrow in frame.arrows{
-                                let a=point(arrow.from),b=point(arrow.to)
-                                guard a != b else{continue}
-                                var path=Path()
-                                let sign:CGFloat=b.x>=a.x ? -1:1
-                                let ax=a.x+sign*12,bx=b.x+sign*12
-                                let curve=CGPoint(x:(ax+bx)/2+sign*22,y:(a.y+b.y)/2)
-                                let start=CGPoint(x:ax,y:a.y),end=CGPoint(x:bx,y:b.y)
-                                path.move(to:start);path.addQuadCurve(to:end,control:curve)
-                                let angle=atan2(end.y-curve.y,end.x-curve.x)
-                                path.move(to:CGPoint(x:end.x-8*cos(angle-0.55),y:end.y-8*sin(angle-0.55)))
-                                path.addLine(to:end)
-                                path.addLine(to:CGPoint(x:end.x-8*cos(angle+0.55),y:end.y-8*sin(angle+0.55)))
-                                context.stroke(path,with:.color(notebookPurple.opacity(0.85)),style:StrokeStyle(lineWidth:1.8,lineCap:.round,lineJoin:.round))
-                            }
-                        }.allowsHitTesting(false)
-                        VStack(spacing:0){
-                            ForEach(frame.grid.indices,id:\.self){r in
-                                HStack(spacing:0){
-                                    ForEach(frame.grid[r].indices,id:\.self){col in
-                                        let cell=NotebookCell(row:r,column:col)
-                                        let value=displayed(r,col)
-                                        ZStack{
-                                            if frame.highlights.contains(cell){RoundedRectangle(cornerRadius:7).fill(Color(red:0.82,green:0.88,blue:1)).padding(1)}
-                                            Text(value).font(.system(size:value.count>1 ? 18:25,weight:.semibold,design:.monospaced))
-                                                .foregroundStyle(frame.highlights.contains(cell) ? notebookPurple:notebookInk)
-                                                .minimumScaleFactor(0.5).lineLimit(1)
-                                            if changed.contains(cell) && revealCount>0 && value.isEmpty{
-                                                Capsule().fill(notebookInk.opacity(0.6)).frame(width:1.5,height:23)
-                                            }
-                                        }.frame(width:cellWidth,height:cellHeight)
-                                    }
-                                }
-                            }
-                        }.padding(.horizontal,15).padding(.vertical,14)
-                    }.frame(width:boardWidth,height:boardHeight).clipShape(RoundedRectangle(cornerRadius:14))
-                    .environment(\.layoutDirection,.leftToRight)
-                }.frame(height:min(max(boardHeight,160),370))
+                }.padding(18).frame(maxWidth:.infinity,minHeight:180)
+                    .background { paper.clipShape(RoundedRectangle(cornerRadius:14)) }
+            } else {
+                Canvas { context,size in
+                    let fit=NotebookLayout(width:Double(size.width),columns:columns,rows:rows)
+                    let cw=CGFloat(fit.cellWidth)
+                    let left=CGFloat(fit.originX)
+                    func point(_ cell:NotebookCell)->CGPoint {
+                        CGPoint(x:left+CGFloat(cell.column)*cw+cw/2,y:14+CGFloat(cell.row)*cellHeight+cellHeight/2)
+                    }
+                    // Draw backgrounds and arrows before the characters, with deterministic
+                    // physical coordinates unaffected by the surrounding interface direction.
+                    for cell in frame.highlights {
+                        let p=point(cell)
+                        let rect=CGRect(x:p.x-cw/2+1,y:p.y-cellHeight/2+2,width:max(1,cw-2),height:cellHeight-4)
+                        context.fill(Path(roundedRect:rect,cornerRadius:7),with:.color(Color(red:0.82,green:0.88,blue:1)))
+                    }
+                    for arrow in frame.arrows {
+                        let a=point(arrow.from),b=point(arrow.to)
+                        guard a != b else{continue}
+                        let direction:CGFloat=b.x>=a.x ? -1:1
+                        let inset=min(10,cw*0.28)
+                        let start=CGPoint(x:a.x+direction*inset,y:a.y)
+                        let end=CGPoint(x:b.x+direction*inset,y:b.y)
+                        let curve=CGPoint(x:max(4,min(size.width-4,(start.x+end.x)/2+direction*min(19,cw*0.5))),y:(a.y+b.y)/2)
+                        var p=Path();p.move(to:start);p.addQuadCurve(to:end,control:curve)
+                        let angle=atan2(end.y-curve.y,end.x-curve.x)
+                        let head:CGFloat=6
+                        p.move(to:CGPoint(x:end.x-head*cos(angle-0.55),y:end.y-head*sin(angle-0.55)))
+                        p.addLine(to:end)
+                        p.addLine(to:CGPoint(x:end.x-head*cos(angle+0.55),y:end.y-head*sin(angle+0.55)))
+                        context.stroke(p,with:.color(notebookPurple.opacity(0.85)),style:StrokeStyle(lineWidth:1.5,lineCap:.round,lineJoin:.round))
+                    }
+                    let visible=visibleCells
+                    for r in frame.grid.indices {
+                        for col in frame.grid[r].indices {
+                            let cell=NotebookCell(row:r,column:col),v=visible[cell] ?? frame.grid[r][col]
+                            guard !v.isEmpty else{continue}
+                            let p=point(cell)
+                            let fontSize=min(v.count>1 ? 18.0:27.0,cw*(v.count>1 ? 0.65:0.82))
+                            let rendered=Text(v)
+                                .font(.system(size:fontSize,weight:.semibold,design:.monospaced))
+                                .foregroundColor(frame.highlights.contains(cell) ? notebookPurple:notebookInk)
+                            context.draw(rendered,at:p,anchor:.center)
+                        }
+                    }
+                }
+                .frame(maxWidth:.infinity)
+                .frame(height:boardHeight)
+                .background { paper }
+                .clipShape(RoundedRectangle(cornerRadius:14))
+                .accessibilityLabel("صفحة الدفتر: "+frame.title+". "+frame.detail)
             }
-        }.frame(maxWidth:.infinity)
+        }
+        .frame(maxWidth:.infinity,alignment:.center)
+        .environment(\.layoutDirection,.leftToRight)
     }
-    var paper:some View{
+    private var paper:some View {
         ZStack{
             Color(red:1,green:0.985,blue:0.94)
             Canvas{context,size in
                 var p=Path()
-                for y in stride(from:CGFloat(14+cellHeight),to:size.height,by:cellHeight){p.move(to:CGPoint(x:0,y:y));p.addLine(to:CGPoint(x:size.width,y:y))}
+                for y in stride(from:CGFloat(14)+cellHeight,to:size.height,by:cellHeight){
+                    p.move(to:CGPoint(x:0,y:y));p.addLine(to:CGPoint(x:size.width,y:y))
+                }
                 context.stroke(p,with:.color(Color(red:0.80,green:0.86,blue:0.92)),lineWidth:1)
                 var margin=Path();margin.move(to:CGPoint(x:size.width-10,y:0));margin.addLine(to:CGPoint(x:size.width-10,y:size.height))
                 context.stroke(margin,with:.color(.red.opacity(0.35)),lineWidth:1)

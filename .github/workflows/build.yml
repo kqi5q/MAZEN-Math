@@ -25,9 +25,10 @@ jobs:
           cp -R DerivedData/Build/Products/Release-iphoneos/MAZENMath.app Payload/
           test -x Payload/MAZENMath.app/MAZENMath
           test -f Payload/MAZENMath.app/Info.plist
-          /usr/bin/zip -qry MAZEN-Math-v1.1.0.ipa Payload
-          unzip -t MAZEN-Math-v1.1.0.ipa
+          test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' Payload/MAZENMath.app/Info.plist)" = "1.1.1"
+          /usr/bin/zip -qry MAZEN-Math-v1.1.1.ipa Payload
+          unzip -t MAZEN-Math-v1.1.1.ipa
       - uses: actions/upload-artifact@v4
         with:
-          name: MAZEN-Math-v1.1.0
-          path: MAZEN-Math-v1.1.0.ipa
+          name: MAZEN-Math-v1.1.1
+          path: MAZEN-Math-v1.1.1.ipa
