@@ -1,0 +1,33 @@
+name: Build MAZEN Math IPA
+on:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  ipa:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install XcodeGen
+        run: brew install xcodegen
+      - name: Verify arithmetic core
+        run: swiftc App/MathCore.swift Tests/main.swift -o /tmp/math-tests && /tmp/math-tests
+      - name: Generate Xcode project
+        run: xcodegen generate
+      - name: Build unsigned app
+        run: |
+          xcodebuild -project MAZENMath.xcodeproj -scheme MAZENMath -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath DerivedData CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build
+      - name: Package and verify
+        run: |
+          mkdir -p Payload
+          cp -R DerivedData/Build/Products/Release-iphoneos/MAZENMath.app Payload/
+          test -x Payload/MAZENMath.app/MAZENMath
+          test -f Payload/MAZENMath.app/Info.plist
+          /usr/bin/zip -qry MAZEN-Math-v1.0.0.ipa Payload
+          unzip -t MAZEN-Math-v1.0.0.ipa
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MAZEN-Math-v1.0.0
+          path: MAZEN-Math-v1.0.0.ipa
