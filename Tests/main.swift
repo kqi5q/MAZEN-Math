@@ -102,7 +102,7 @@ for topic in [Topic.add,.subtract,.multiply,.divide,.mental]{
             check(actual==expected,"multiplication step products")
         case .divide:
             check(answers==expectedDivide(a,b),"long division steps \(a),\(b)")
-            check(rowNumber(last.grid[0])==a/b,"quotient");check(last.detail.contains(String(a%b)),"remainder")
+            check(rowNumber(last.grid[0])==a/b,"quotient");check(rowNumber(last.grid[last.grid.count-2])==a%b,"remainder grid \(a),\(b)")
         default:break
         }
         check(NotebookPlan.similar(to:q).id != q.id)
