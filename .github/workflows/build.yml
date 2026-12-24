@@ -15,7 +15,7 @@ jobs:
       - name: Test arithmetic, notebook, voice text and backups
         run: swiftc App/MathCore.swift App/NotebookCore.swift Tests/main.swift -o /tmp/math-tests && /tmp/math-tests
   ipa:
-    runs-on: macos-15
+    runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v4
       - name: Install XcodeGen
