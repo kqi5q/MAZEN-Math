@@ -63,15 +63,15 @@ struct NotebookLaunch:View {
                         Button{
                             guard let a=Question.parse(first),let b=Question.parse(second),a.isFinite,b.isFinite,a.rounded()==a,b.rounded()==b,a>=0,b>=0,a<=999999,b<=999999,let q=NotebookPlan.custom(topic,Int(a),Int(b))else{status="أدخل عددين صحيحين صالحين؛ لا يمكن القسمة على صفر.";return}
                             status="";sample=q;choose=true
-                        }label:{Text("اشرح مسألتي").primaryButton()}
+                        }label:{Text("اشرح مسألتي").primaryButton()}.accessibilityIdentifier("notebook.explain")
                         if !status.isEmpty{Text(status).font(.caption).foregroundStyle(.red)}
                     }.panel()
                 }
                 Button{
                     sample=example();choose=true
-                }label:{Label("مثال تدريبي جاهز",systemImage:"play.circle").primaryButton()}
+                }label:{Label("مثال تدريبي جاهز",systemImage:"play.circle").primaryButton()}.accessibilityIdentifier("notebook.example")
             }.padding(18)
-        }.navigationTitle("الشرح").background(Color(uiColor:.systemGroupedBackground))
+        }.navigationTitle("الشرح").background(StudyTheme.canvas)
         .confirmationDialog("مساحة الدفتر",isPresented:$choose,titleVisibility:.visible){
             Button("نصف الشاشة"){half=true}
             Button("ملء الشاشة"){full=true}
@@ -108,26 +108,33 @@ enum NotebookDetail:String,CaseIterable,Identifiable{
 }
 struct NotebookView:View {
     @EnvironmentObject var store:StudyStore
+    @AppStorage("tutorEnabled") private var speechEnabled=true
+    @AppStorage("tutorVoice") private var voice=""
+    @AppStorage("tutorRate") private var voiceRate=1.0
+    @AppStorage("animations") private var animations=true
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let question:Question
     let wrongAnswer:String?
     let onClose:()->Void
     @State private var plan:NotebookPlan
     @State private var diagnosis:String?
     @State private var index=0
-    @State private var elapsed:Double=0
+    @State private var elapsed=0.0
     @State private var playing=true
     @State private var detail:NotebookDetail = .detailed
     @State private var speed=1.0
-    @State private var speechEnabled=false
-    @State private var speaker=AVSpeechSynthesizer()
+    @StateObject private var speaker=TutorSpeech()
     @State private var practice:Question?
     @State private var input=""
     @State private var practiceResult:Bool?
     @State private var practiceStarted=Date()
     @State private var verifyInput=""
     @State private var verifyMessage=""
-    @State private var checkMode=false
+    @State private var checkMode=true
     @State private var checked=false
+    @State private var answeredCorrectly=false
+    @State private var firstMissed:String?
+    @State private var verifiedSteps=Set<Int>()
     @FocusState private var focused:Bool
     private let ticker=Timer.publish(every:0.10,on:.main,in:.common).autoconnect()
     init(question:Question,wrongAnswer:String?=nil,onClose:@escaping()->Void){
@@ -139,158 +146,221 @@ struct NotebookView:View {
     private var previous:[[String]]? {index>0 ? plan.steps[index-1].grid:nil}
     private var changed:[NotebookCell] {
         var cells:[NotebookCell]=[]
-        for r in frame.grid.indices{
-            for col in frame.grid[r].indices.reversed(){
-                let old=previous.flatMap{p in p.indices.contains(r) && p[r].indices.contains(col) ? p[r][col]:nil}
-                if !frame.grid[r][col].isEmpty && frame.grid[r][col] != old{cells.append(NotebookCell(row:r,column:col))}
-            }
-        }
+        for r in frame.grid.indices{for col in frame.grid[r].indices.reversed(){
+            let old=previous.flatMap{p in p.indices.contains(r) && p[r].indices.contains(col) ? p[r][col]:nil}
+            if !frame.grid[r][col].isEmpty && frame.grid[r][col] != old{cells.append(NotebookCell(row:r,column:col))}
+        }}
         return cells
     }
     private var charCount:Int {changed.reduce(0){$0+frame.grid[$1.row][$1.column].count}}
     private var duration:Double {Double(charCount)*detail.secondsPerCharacter}
-    private var hold:Double {max(detail.minimumHold,Double(frame.detail.count)/(detail == .detailed ? 11:detail == .normal ? 17:28))}
-    private var revealCharacters:Int {min(charCount,Int(elapsed/detail.secondsPerCharacter))}
+    private var hold:Double {detail.minimumHold}
+    private var awaiting:Bool {checkMode && frame.needsVerification && !checked}
+    private var shownDetail:String {
+        awaiting ? "انظر إلى الأرقام والأسهم الملوّنة. جرّب هذه العملية قبل أن يكشف المعلم الحل." : frame.detail
+    }
+    private var narration:String {
+        awaiting ? frame.title+". "+(frame.checkPrompt ?? "")+" خذ وقتك." : frame.title+". "+frame.detail
+    }
+    private var revealCharacters:Int {
+        if !animations || reduceMotion{return charCount}
+        // Writing follows the active utterance and never forces the next step.
+        let timerCount=Int(elapsed/detail.secondsPerCharacter)
+        let spokenCount=speechEnabled && speaker.busy ? Int(Double(charCount)*speaker.progress) : 0
+        return min(charCount,max(timerCount,spokenCount))
+    }
+    private var writingComplete:Bool {revealCharacters>=charCount}
+    private var speechComplete:Bool {!speechEnabled || !speaker.busy}
+    private var canAdvance:Bool {NotebookProgress.canAdvance(writingComplete:writingComplete,speechComplete:speechComplete,requiresAnswer:checkMode && frame.needsVerification,answered:checked)}
     private var finalStep:Bool {index+1==plan.steps.count}
-    private var complete:Bool {finalStep && revealCharacters>=charCount}
+    private var complete:Bool {finalStep && canAdvance}
     var body:some View{
-        VStack(spacing:0){
-            HStack{
-                VStack(alignment:.leading,spacing:3){Text("الدفتر الذكي").font(.headline.bold());Text(plan.question.topic.name).font(.caption).foregroundStyle(.secondary)}
-                Spacer()
-                Button{speechEnabled.toggle();if speechEnabled{speak()}else{speaker.stopSpeaking(at:.immediate)}}label:{Image(systemName:speechEnabled ? "speaker.wave.2.fill":"speaker.slash").font(.title2)}.accessibilityLabel("قراءة الشرح")
-                Button(action:onClose){Image(systemName:"xmark.circle.fill").font(.title2)}.accessibilityLabel("إغلاق")
-            }.padding(14)
-            Divider()
-            ScrollView{
-                VStack(alignment:.leading,spacing:14){
-                    if let diagnosis{
-                        DisclosureGroup {
-                            Text(diagnosis).font(.subheadline).padding(.top,7)
-                        } label:{
-                            VStack(alignment:.leading,spacing:3){
-                                Label("تحليل الإجابة",systemImage:"magnifyingglass").font(.headline).foregroundStyle(.orange)
-                                Text("إجابتك تختلف عن الناتج الصحيح؛ اضغط للتفاصيل.").font(.caption).foregroundStyle(.secondary)
-                            }
-                        }.panel()
+        GeometryReader{geometry in
+            VStack(spacing:0){
+                HStack(spacing:10){
+                    VStack(alignment:.leading,spacing:3){
+                        Text("دفتر الأستاذ مازن").font(.headline.bold()).foregroundStyle(notebookPurple)
+                        Text(plan.question.topic.name).font(.caption).foregroundStyle(.secondary)
                     }
-                    Text(plan.question.prompt).font(.system(.title2,design:.monospaced).bold()).frame(maxWidth:.infinity,alignment:.center).environment(\.layoutDirection,.leftToRight)
-                    if practice==nil{
-                        NotebookPaper(frame:frame,changed:changed,revealCount:revealCharacters)
-                        VStack(alignment:.leading,spacing:7){
-                            Text("الخطوة \(index+1) من \(plan.steps.count)").font(.caption).foregroundStyle(notebookPurple)
-                            Text(frame.title).font(.title3.bold())
-                            Text(frame.detail).font(.body)
-                        }.panel()
-                        if checkMode,let prompt=frame.checkPrompt,let expected=frame.checkAnswer{
-                            VStack(alignment:.leading,spacing:8){
-                                Text(prompt).font(.headline)
-                                TextField("إجابتك عن هذه الخطوة",text:$verifyInput).keyboardType(.numbersAndPunctuation).textFieldStyle(.roundedBorder).focused($focused)
-                                Button("تحقق"){
-                                    focused=false
-                                    if let actual=Question.parse(verifyInput),let correct=Question.parse(expected),abs(actual-correct)<0.000001{checked=true;verifyMessage="ممتاز! هذه الخطوة صحيحة."}
-                                    else{checked=false;verifyMessage="راجع الأرقام الملوّنة. الصحيح \(expected). "+frame.detail}
-                                }.buttonStyle(.borderedProminent)
-                                if !verifyMessage.isEmpty{Text(verifyMessage).font(.subheadline).foregroundStyle(checked ? .green:.orange)}
+                    Spacer(minLength:4)
+                    Button{
+                        speechEnabled.toggle()
+                        if !speechEnabled{speaker.stop()}
+                    }label:{Image(systemName:speechEnabled ? "speaker.wave.2.fill":"speaker.slash").font(.title2).frame(width:44,height:44)}
+                    .accessibilityLabel(speechEnabled ? "إيقاف الشرح الصوتي":"تشغيل الشرح الصوتي").accessibilityIdentifier("notebook.voice")
+                    Button(action:onClose){Image(systemName:"xmark.circle.fill").font(.title2).frame(width:44,height:44)}
+                        .accessibilityLabel("إغلاق").accessibilityIdentifier("notebook.close")
+                }.padding(.horizontal,14).padding(.vertical,5)
+                Divider()
+                ScrollView(.vertical){
+                    VStack(alignment:.leading,spacing:14){
+                        if let diagnosis{
+                            DisclosureGroup{Text(diagnosis).font(.subheadline).padding(.top,7)}label:{
+                                Label("لنكتشف خطوة الخطأ معًا",systemImage:"magnifyingglass").font(.headline).foregroundStyle(notebookPurple)
                             }.panel()
                         }
-                        if complete{
-                            VStack(alignment:.leading,spacing:10){
-                                Label("ملخص طريقة الحل",systemImage:"checkmark.seal.fill").font(.headline).foregroundStyle(.green)
-                                Text(plan.summary)
-                                Button{beginPractice()}label:{Label("طبق بنفسك بأرقام جديدة",systemImage:"pencil.and.list.clipboard").primaryButton()}
-                                Button{restart()}label:{Label("أعد الشرح",systemImage:"arrow.clockwise").frame(maxWidth:.infinity)}
+                        Text(plan.question.prompt).font(.system(.title2,design:.monospaced).bold())
+                            .minimumScaleFactor(0.55).multilineTextAlignment(.center).frame(maxWidth:.infinity,alignment:.center)
+                            .environment(\.layoutDirection,.leftToRight).accessibilityIdentifier("notebook.problem")
+                        if practice==nil{
+                            NotebookPaper(frame:frame,changed:changed,revealCount:revealCharacters,showsPen:animations && !reduceMotion && playing)
+                                .accessibilityIdentifier("notebook.paper")
+                            HStack(spacing:12){
+                                Circle().fill(notebookPurple).frame(width:9,height:9);Text("الرقم الحالي")
+                                Circle().fill(Color.orange).frame(width:9,height:9);Text("الحمل والاستلاف")
+                            }.font(.caption2).foregroundStyle(.secondary).frame(maxWidth:.infinity)
+                            VStack(alignment:.leading,spacing:7){
+                                HStack{Text("الخطوة \(index+1) من \(plan.steps.count)").font(.caption.bold()).foregroundStyle(notebookPurple);Spacer();if speaker.busy{Label("المعلم يشرح",systemImage:"waveform").font(.caption).foregroundStyle(.secondary)}}
+                                Text(frame.title).font(.title3.bold()).accessibilityIdentifier("notebook.stepTitle")
+                                Text(shownDetail).font(.body).fixedSize(horizontal:false,vertical:true)
                             }.panel()
-                        }
-                    }else if let practice{
-                        VStack(alignment:.leading,spacing:12){
-                            Text("دورك الآن").font(.title3.bold())
-                            Text(practice.prompt+" = ؟").font(.system(size:32,weight:.bold,design:.rounded)).minimumScaleFactor(0.5).frame(maxWidth:.infinity).environment(\.layoutDirection,.leftToRight)
-                            TextField("اكتب إجابتك",text:$input).keyboardType(.numbersAndPunctuation).textFieldStyle(.roundedBorder).focused($focused).disabled(practiceResult != nil)
-                            if practiceResult==nil{
-                                Button{gradePractice(practice)}label:{Text("تحقق من حلي").primaryButton()}.disabled(Question.parse(input)==nil)
-                                Button("لم أعرف الحل"){store.add(Attempt(date:Date(),question:practice,input:"لم أعرف الحل",correct:false,seconds:Date().timeIntervalSince(practiceStarted)));load(practice,answer:"لم أعرف الحل")}.frame(maxWidth:.infinity)
-                            }else if practiceResult==true{
-                                Label("إجابة صحيحة، رائع!",systemImage:"checkmark.circle.fill").foregroundStyle(.green).font(.headline)
-                                Button{beginPractice(from:practice)}label:{Text("مسألة جديدة").primaryButton()}
-                            }else{
-                                Text(NotebookPlan.diagnosis(practice,input)).foregroundStyle(.orange)
-                                Button{load(practice,answer:input)}label:{Label("حل محاولتي خطوة بخطوة",systemImage:"book.pages").primaryButton()}
-                                Button("أحاول مرة أخرى"){input="";practiceResult=nil;practiceStarted=Date()}
+                            if speaker.unavailable{Text("الصوت العربي غير متاح على الجهاز. الشرح المكتوب مستمر.").font(.caption).foregroundStyle(.orange)}
+                            if checkMode,let prompt=frame.checkPrompt,let expected=frame.checkAnswer{
+                                VStack(alignment:.leading,spacing:10){
+                                    Label("تأكد بنفسك",systemImage:"lightbulb.fill").font(.headline).foregroundStyle(notebookPurple)
+                                    Text(prompt).font(.headline)
+                                    TextField("إجابتك",text:$verifyInput).keyboardType(.numbersAndPunctuation).textFieldStyle(.roundedBorder).focused($focused)
+                                        .disabled(checked).accessibilityIdentifier("notebook.stepAnswer")
+                                    HStack{
+                                        Button("تحقق"){gradeStep(expected)}.buttonStyle(.borderedProminent)
+                                            .disabled(checked || Question.parse(verifyInput)==nil)
+                                            .accessibilityIdentifier("notebook.check")
+                                        if !checked{Button("أرني الحل"){revealStep(expected)}.buttonStyle(.bordered)}
+                                    }
+                                    if !verifyMessage.isEmpty{Text(verifyMessage).font(.subheadline).foregroundStyle(answeredCorrectly ? .green:.orange).accessibilityIdentifier("notebook.feedback")}
+                                }.panel()
                             }
-                        }.panel()
-                    }
-                    if practice==nil{
-                        DisclosureGroup("إعدادات الشرح"){
+                            if complete{
+                                VStack(alignment:.leading,spacing:10){
+                                    Label("أحسنت! انتهى الشرح",systemImage:"checkmark.seal.fill").font(.headline).foregroundStyle(.green)
+                                    Text(plan.summary)
+                                    if checkMode{Text("خطوات أجبت عنها بنفسك: \(verifiedSteps.count)").font(.caption).foregroundStyle(.secondary)}
+                                    if let firstMissed{Text("أول خطوة احتجت مساعدة فيها: \(firstMissed).").font(.subheadline).foregroundStyle(.orange)}
+                                    Button{beginPractice()}label:{Label("طبّق بنفسك بأرقام جديدة",systemImage:"pencil.and.list.clipboard").primaryButton()}
+                                    Button{restart()}label:{Label("أعد الشرح",systemImage:"arrow.clockwise").frame(maxWidth:.infinity)}
+                                }.panel()
+                            }
+                        }else if let practice{
                             VStack(alignment:.leading,spacing:12){
-                                Picker("التفصيل",selection:$detail){ForEach(NotebookDetail.allCases){Text($0.rawValue).tag($0)}}.pickerStyle(.segmented)
-                                HStack{Text("سرعة الكتابة");Spacer();Text("\(speed,specifier:"%.1f")×")}
-                                Slider(value:$speed,in:0.5...2,step:0.25)
-                                Toggle("اختبرني في كل خطوة",isOn:$checkMode).onChange(of:checkMode){enabled in if enabled{playing=false}}
-                            }.padding(.top,12)
-                        }.panel()
+                                Label("دورك الآن",systemImage:"star.fill").font(.title3.bold()).foregroundStyle(notebookPurple)
+                                Text(practice.prompt+(practice.prompt.contains("=") ? "":" = ؟")).font(.system(size:32,weight:.bold,design:.rounded)).minimumScaleFactor(0.5).frame(maxWidth:.infinity).environment(\.layoutDirection,.leftToRight)
+                                TextField("اكتب إجابتك",text:$input).keyboardType(.numbersAndPunctuation).textFieldStyle(.roundedBorder).focused($focused).disabled(practiceResult != nil)
+                                if practiceResult==nil{
+                                    Button{gradePractice(practice)}label:{Text("تحقق من حلي").primaryButton()}.disabled(Question.parse(input)==nil)
+                                    Button("لم أعرف الحل"){store.add(Attempt(date:Date(),question:practice,input:"لم أعرف الحل",correct:false,seconds:Date().timeIntervalSince(practiceStarted)));load(practice,answer:"لم أعرف الحل")}.frame(maxWidth:.infinity)
+                                }else if practiceResult==true{
+                                    Label("رائع! إجابتك صحيحة",systemImage:"checkmark.circle.fill").foregroundStyle(.green).font(.headline)
+                                    Button{beginPractice(from:practice)}label:{Text("مسألة جديدة").primaryButton()}
+                                }else{
+                                    Text(NotebookPlan.diagnosis(practice,input)).foregroundStyle(.orange)
+                                    Button{load(practice,answer:input)}label:{Label("حل محاولتي خطوة بخطوة",systemImage:"book.pages").primaryButton()}
+                                    Button("أحاول مرة أخرى"){input="";practiceResult=nil;practiceStarted=Date()}
+                                }
+                            }.panel()
+                        }
+                        if practice==nil{
+                            DisclosureGroup("إعدادات طريقة الشرح"){
+                                VStack(alignment:.leading,spacing:12){
+                                    Picker("التفصيل",selection:$detail){ForEach(NotebookDetail.allCases){Text($0.rawValue).tag($0)}}
+                                    HStack{Text("سرعة الكتابة");Spacer();Text("\(speed,specifier:"%.1f")×")}
+                                    Slider(value:$speed,in:0.5...2,step:0.25)
+                                    Toggle("اختبرني قبل كشف حلّ كل خطوة",isOn:$checkMode)
+                                    Picker("صوت المعلم",selection:$voice){
+                                        Text("أفضل صوت متاح").tag("")
+                                        ForEach(TutorSpeech.arabicVoices,id:\.identifier){v in Text(TutorSpeech.label(v)).tag(v.identifier)}
+                                        if !voice.isEmpty && !TutorSpeech.arabicVoices.contains(where:{$0.identifier==voice}){Text("الصوت السابق غير متاح").tag(voice)}
+                                    }
+                                    HStack{Text("سرعة الصوت");Spacer();Text("\(voiceRate,specifier:"%.2f")×")}
+                                    Slider(value:$voiceRate,in:0.55...1.5,step:0.05)
+                                }.padding(.top,12)
+                            }.panel()
+                        }
                     }
-                }.padding(14)
-            }
-            if practice==nil{
-                VStack(spacing:7){
-                    ProgressView(value:Double(index+1),total:Double(plan.steps.count)).tint(notebookPurple)
-                    HStack(spacing:14){
-                        Button{go(max(0,index-1),manual:true)}label:{Label("السابق",systemImage:"backward.end.fill").font(.caption.bold())}.disabled(index==0)
-                        Spacer()
-                        Button{
-                            if complete{restart()}
-                            else{playing.toggle();if !playing{speaker.pauseSpeaking(at:.immediate)}else if speechEnabled{speak()}}
-                        }label:{Image(systemName:complete ? "arrow.clockwise":playing ? "pause.fill":"play.fill").font(.title2).frame(width:46,height:46).foregroundStyle(.white).background(notebookPurple,in:Circle())}.accessibilityLabel(playing ? "إيقاف مؤقت":"تشغيل")
-                        Spacer()
-                        Button{go(min(plan.steps.count-1,index+1),manual:true)}label:{Label("التالي",systemImage:"forward.end.fill").font(.caption.bold())}
-                            .disabled(finalStep || (checkMode && frame.checkAnswer != nil && !checked))
-                    }
-                }.padding(.horizontal,16).padding(.vertical,8).background(.regularMaterial)
-            }
-        }.background(Color(uiColor:.systemGroupedBackground))
+                    .padding(geometry.size.width<360 ? 10:16)
+                    .frame(width:min(geometry.size.width,820),alignment:.center)
+                    .frame(width:geometry.size.width,alignment:.center)
+                }
+                .scrollBounceBehavior(.basedOnSize)
+                .frame(width:geometry.size.width)
+                .accessibilityIdentifier("notebook.scroll")
+                if practice==nil{
+                    VStack(spacing:7){
+                        ProgressView(value:Double(index+1),total:Double(plan.steps.count)).tint(notebookPurple)
+                        HStack(spacing:8){
+                            Button{go(max(0,index-1))}label:{Label("السابق",systemImage:"backward.end.fill").font(.caption.bold()).frame(minHeight:44)}
+                                .disabled(index==0).accessibilityIdentifier("notebook.previous")
+                            Spacer(minLength:2)
+                            Button{
+                                if complete{restart()}
+                                else if playing{playing=false;speaker.pause()}
+                                else {
+                                    playing=true
+                                    if speechEnabled{if speaker.paused{speaker.resume()}else if !speaker.busy && elapsed < duration+hold{speak()}}
+                                }
+                            }label:{Image(systemName:complete ? "arrow.clockwise":playing ? "pause.fill":"play.fill").font(.title2).frame(width:46,height:46).foregroundStyle(.white).background(notebookPurple,in:Circle())}
+                                .accessibilityLabel(playing ? "إيقاف مؤقت":"تشغيل").accessibilityIdentifier("notebook.play")
+                            Spacer(minLength:2)
+                            Button{go(min(plan.steps.count-1,index+1))}label:{Label("التالي",systemImage:"forward.end.fill").font(.caption.bold()).frame(minHeight:44)}
+                                .disabled(finalStep || !canAdvance).accessibilityIdentifier("notebook.next")
+                        }
+                    }.padding(.horizontal,16).padding(.vertical,6).background(.regularMaterial)
+                }
+            }.frame(width:geometry.size.width,height:geometry.size.height)
+        }.background(StudyTheme.canvas)
         .environment(\.layoutDirection,.rightToLeft)
+        .onAppear{if speechEnabled{speak()}}
         .onReceive(ticker){_ in
             guard playing,practice==nil else{return}
             elapsed+=0.10*speed
-            if elapsed>=duration+hold{
-                if finalStep{playing=false}
-                else if checkMode && frame.checkAnswer != nil && !checked{playing=false}
-                else{go(index+1)}
+            if writingComplete && speechComplete {
+                if awaiting{playing=false}
+                else if elapsed>=duration+hold && canAdvance{ if finalStep{playing=false}else{go(index+1)} }
             }
         }
-        .onDisappear{speaker.stopSpeaking(at:.immediate)}
+        .onChange(of:checkMode){_ in go(index)}
+        .onChange(of:voiceRate){_ in if playing && speechEnabled{speak()}}
+        .onChange(of:voice){_ in if playing && speechEnabled{speak()}}
+        .onChange(of:speechEnabled){value in if value && playing{speak()}else if !value{speaker.stop()}}
+        .onDisappear{speaker.stop()}
     }
-    func go(_ next:Int,manual:Bool=false){
+    func gradeStep(_ expected:String){
+        guard !checked else{return}
+        focused=false
+        let right=Question.parse(verifyInput).flatMap{actual in Question.parse(expected).map{abs(actual-$0)<0.000001}} ?? false
+        if right{
+            checked=true;answeredCorrectly=true;verifiedSteps.insert(index);verifyMessage="ممتاز! هذه خطوة صحيحة."
+            playing=true;elapsed=0;if speechEnabled{speak()}
+        }else{
+            if firstMissed==nil{firstMissed=frame.title}
+            answeredCorrectly=false;verifyMessage="راجع الأرقام الملوّنة وجرّب مرة أخرى. لا بأس، نحن نتعلم!"
+            playing=false;speaker.stop()
+        }
+    }
+    func revealStep(_ expected:String){
+        guard !checked else{return}
+        if firstMissed==nil{firstMissed=frame.title}
+        checked=true;answeredCorrectly=false;verifyMessage="الحل: \(expected). راجع طريقة الحساب ثم جرّب المثال التالي."
+        focused=false;playing=true;elapsed=0;if speechEnabled{speak()}
+    }
+    func go(_ next:Int){
         guard plan.steps.indices.contains(next) else{return}
-        index=next;elapsed=0;verifyInput="";verifyMessage="";checked=false
-        if manual && !playing { elapsed=duration }
+        speaker.stop();index=next;elapsed=0;verifyInput="";verifyMessage="";checked=false;answeredCorrectly=false;playing=true;focused=false
         if speechEnabled{speak()}
     }
-    func restart(){go(0);playing=true;practice=nil}
+    func restart(){practice=nil;firstMissed=nil;verifiedSteps=[];go(0)}
     func load(_ next:Question,answer:String){
-        speaker.stopSpeaking(at:.immediate)
-        plan=NotebookPlan.make(next);diagnosis=NotebookPlan.diagnosis(next,answer)
-        practice=nil;practiceResult=nil;input="";restart()
+        speaker.stop();plan=NotebookPlan.make(next);diagnosis=NotebookPlan.diagnosis(next,answer)
+        practice=nil;practiceResult=nil;input="";checkMode=true;restart()
     }
     func beginPractice(from source:Question?=nil){
-        speaker.stopSpeaking(at:.immediate);playing=false
-        practice=NotebookPlan.similar(to:source ?? plan.question);input="";practiceResult=nil;practiceStarted=Date()
+        speaker.stop();playing=false;practice=NotebookPlan.similar(to:source ?? plan.question);input="";practiceResult=nil;practiceStarted=Date()
     }
     func gradePractice(_ q:Question){
         guard practiceResult==nil else{return}
-        focused=false
-        let right=q.accepts(input);practiceResult=right
+        focused=false;let right=q.accepts(input);practiceResult=right
         store.add(Attempt(date:Date(),question:q,input:input,correct:right,seconds:Date().timeIntervalSince(practiceStarted)))
     }
-    func speak(){
-        guard speechEnabled else{return}
-        speaker.stopSpeaking(at:.immediate)
-        let u=AVSpeechUtterance(string:frame.title+". "+frame.detail)
-        u.voice=AVSpeechSynthesisVoice(language:"ar-SA")
-        u.rate=detail == .detailed ? 0.40:0.48
-        speaker.speak(u)
-    }
+    func speak(){guard speechEnabled else{return};speaker.speak(narration,voice:voice,rate:voiceRate)}
 }
 
 // A single, non-scrolling drawing surface. Coordinates are always left-to-right.
@@ -299,6 +369,7 @@ struct NotebookPaper:View {
     let frame:NotebookStep
     let changed:[NotebookCell]
     let revealCount:Int
+    var showsPen:Bool = false
     private let cellHeight:CGFloat=35
     private var columns:Int{max(1,frame.grid.map(\.count).max() ?? 1)}
     private var rows:Int{max(1,frame.grid.count)}
@@ -321,7 +392,8 @@ struct NotebookPaper:View {
                 VStack(alignment:.center,spacing:16){
                     ForEach(frame.grid.indices,id:\.self){r in
                         Text(frame.grid[r].isEmpty ? "":displayed(r,0))
-                            .font(.system(size:r==0 ? 27:19,weight:.medium,design:.serif))
+                            .font(.system(size:r==0 ? 25:18,weight:.medium,design:.rounded))
+                            .minimumScaleFactor(0.6).fixedSize(horizontal:false,vertical:true)
                             .foregroundStyle(notebookInk).multilineTextAlignment(.center)
                             .frame(maxWidth:.infinity)
                     }
@@ -340,7 +412,7 @@ struct NotebookPaper:View {
                     for cell in frame.highlights {
                         let p=point(cell)
                         let rect=CGRect(x:p.x-cw/2+1,y:p.y-cellHeight/2+2,width:max(1,cw-2),height:cellHeight-4)
-                        context.fill(Path(roundedRect:rect,cornerRadius:7),with:.color(Color(red:0.82,green:0.88,blue:1)))
+                        context.fill(Path(roundedRect:rect,cornerRadius:7),with:.color(cell.row==0 ? Color.orange.opacity(0.35) : Color(red:0.82,green:0.88,blue:1)))
                     }
                     for arrow in frame.arrows {
                         let a=point(arrow.from),b=point(arrow.to)
@@ -367,8 +439,18 @@ struct NotebookPaper:View {
                             let fontSize=min(v.count>1 ? 18.0:27.0,cw*(v.count>1 ? 0.65:0.82))
                             let rendered=Text(v)
                                 .font(.system(size:fontSize,weight:.semibold,design:.monospaced))
-                                .foregroundColor(frame.highlights.contains(cell) ? notebookPurple:notebookInk)
+                                .foregroundColor(frame.highlights.contains(cell) ? (cell.row==0 ? .orange:notebookPurple):notebookInk)
                             context.draw(rendered,at:p,anchor:.center)
+                        }
+                    }
+                    if showsPen,revealCount < changed.reduce(0,{$0+frame.grid[$1.row][$1.column].count}) {
+                        var remaining=revealCount
+                        if let active=changed.first(where:{cell in
+                            let count=frame.grid[cell.row][cell.column].count
+                            if remaining<count{return true};remaining-=count;return false
+                        }){
+                            let p=point(active)
+                            context.draw(Text("✎").font(.system(size:max(12,min(22,cw*0.9)),weight:.bold)).foregroundColor(.orange),at:CGPoint(x:max(10,min(size.width-12,p.x+cw*0.35)),y:max(10,p.y-10)),anchor:.center)
                         }
                     }
                 }

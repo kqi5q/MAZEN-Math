@@ -2,31 +2,36 @@ import SwiftUI
 import UIKit
 import PencilKit
 import Vision
+import ImageIO
 import AVFoundation
 import UserNotifications
 import UniformTypeIdentifiers
 
-private let purple = Color(red: 0.45, green: 0.30, blue: 0.84)
-private let aqua = Color(red: 0.08, green: 0.62, blue: 0.68)
-private let orange = Color(red: 0.95, green: 0.55, blue: 0.20)
+private let purple = StudyTheme.indigo
+private let aqua = StudyTheme.mint
+private let orange = StudyTheme.gold
 extension Topic {
     var tint: Color {
         switch self {
         case .multiply,.powers,.equations: return purple
-        case .divide,.roots,.decimals: return .blue
-        case .add,.fractions,.percent: return aqua
-        default: return orange
+        case .divide,.roots,.decimals: return StudyTheme.sky
+        case .add,.fractions,.percent,.ratios: return aqua
+        case .mental,.order: return StudyTheme.berry
+        default: return Color(red:0.76,green:0.37,blue:0.10)
         }
     }
 }
 extension View {
     func panel() -> some View {
         self.padding(16).frame(maxWidth: .infinity, alignment: .leading)
-            .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 20))
+            .background(StudyTheme.card, in: RoundedRectangle(cornerRadius: 22))
+            .overlay(RoundedRectangle(cornerRadius:22).strokeBorder(purple.opacity(0.08)))
+            .shadow(color:purple.opacity(0.06),radius:8,x:0,y:3)
     }
     func primaryButton() -> some View {
         self.font(.headline).frame(maxWidth: .infinity).padding(.vertical, 14)
-            .foregroundStyle(.white).background(purple, in: RoundedRectangle(cornerRadius: 16))
+            .foregroundStyle(.white).background(StudyTheme.hero, in: RoundedRectangle(cornerRadius: 17))
+            .shadow(color:purple.opacity(0.16),radius:5,x:0,y:3)
     }
 }
 
@@ -37,8 +42,10 @@ extension View {
     private let key = "MAZENMath.record.v1"
     init() {
         if let data = UserDefaults.standard.data(forKey: key) {
-            do { record = try JSONDecoder().decode(Record.self, from: data) }
-            catch { self.error = "تعذرت قراءة التقدم المحفوظ. لا تحذف النسخة الاحتياطية." }
+            do { let decoded=try JSONDecoder().decode(Record.self,from:data)
+                guard decoded.isValid else{throw CocoaError(.fileReadCorruptFile)}
+                record=decoded }
+            catch { UserDefaults.standard.set(data,forKey:key+".recovery");self.error = "تعذرت قراءة التقدم؛ احتُفظ بالبيانات الأصلية في نسخة استرداد محلية." }
         }
     }
     func persist() {
@@ -49,11 +56,11 @@ extension View {
         record.attempts.append(attempt)
         if let i = record.mistakes.firstIndex(where: {$0.id == attempt.question.id}) {
             if attempt.correct {
-                record.mistakes[i].successes += 1
-                let days = [1.0,3,7][min(record.mistakes[i].successes-1,2)]
+                record.mistakes[i].successes = min(1_000_000,max(0,record.mistakes[i].successes)+1)
+                let days = [1.0,3,7][min(max(0,record.mistakes[i].successes-1),2)]
                 record.mistakes[i].due = Calendar.current.date(byAdding:.day,value:Int(days),to:attempt.date) ?? attempt.date
             } else {
-                record.mistakes[i].failures += 1
+                record.mistakes[i].failures = min(1_000_000,max(0,record.mistakes[i].failures)+1)
                 record.mistakes[i].successes = 0
                 record.mistakes[i].lastAnswer = attempt.input
                 record.mistakes[i].due = attempt.date
@@ -136,16 +143,16 @@ struct RootView: View {
             HStack(spacing:12) {
                 VStack(alignment:.leading,spacing:2) {
                     Text("MAZEN Math").font(.headline.bold()).foregroundStyle(purple)
-                    Text("تعلّم • تمرّن • أتقن").font(.caption).foregroundStyle(.secondary)
+                    Text("رحلتك لإتقان الرياضيات").font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer()
                 Button { calculator = false; askDrawing = true } label: {
                     Image(systemName:"pencil.tip.crop.circle").font(.title2).frame(width:44,height:44)
-                }.accessibilityLabel("الرسام")
+                }.accessibilityLabel("الرسام").accessibilityIdentifier("root.drawing")
                 Button { drawSize = 0; calculator.toggle() } label: {
                     Image(systemName:"calculator").font(.title2).frame(width:44,height:44)
-                }.accessibilityLabel("الحاسبة").disabled(store.examActive)
-            }.padding(.horizontal,16).padding(.vertical,7)
+                }.accessibilityLabel("الحاسبة").accessibilityIdentifier("root.calculator").disabled(store.examActive)
+            }.padding(.horizontal,16).padding(.vertical,5).background(StudyTheme.card)
             Divider()
             TabView(selection:$tab) {
                 NavigationStack { HomeView(tab:$tab) }.tabItem { Label("الرئيسية",systemImage:"house") }.tag(0)
@@ -155,7 +162,7 @@ struct RootView: View {
                 NavigationStack { SettingsView() }.tabItem { Label("الإعدادات",systemImage:"gearshape") }.tag(4)
             }
         }
-        .background(Color(uiColor:.systemGroupedBackground))
+        .background(StudyTheme.canvas)
         .confirmationDialog("مساحة الرسام",isPresented:$askDrawing,titleVisibility:.visible) {
             Button("نصف الشاشة") { drawSize = 1 }
             Button("ملء الشاشة") { drawSize = 2 }
@@ -163,8 +170,9 @@ struct RootView: View {
         }
         .safeAreaInset(edge:.bottom,spacing:0) {
             if drawSize == 1 {
-                DrawingPanel(drawing:$drawing,onClose:{drawSize=0})
-                    .frame(maxHeight:320).frame(height: UIScreen.main.bounds.height * 0.40)
+                GeometryReader{g in
+                    DrawingPanel(drawing:$drawing,onClose:{drawSize=0}).frame(width:g.size.width,height:g.size.height)
+                }.frame(height:min(270,UIScreen.main.bounds.height*0.42))
                     .background(.regularMaterial)
             }
         }
@@ -175,8 +183,9 @@ struct RootView: View {
             if calculator && !store.examActive {
                 GeometryReader { geometry in
                     HStack { Spacer(minLength:0).allowsHitTesting(false); CalculatorView(onClose:{calculator=false})
-                            .frame(width:min(260,geometry.size.width*0.59))
-                    }.environment(\.layoutDirection,.leftToRight).padding(.horizontal,8).padding(.top,65)
+                            .frame(width:min(270,max(180,geometry.size.width*0.58)))
+                            .frame(height:min(342,max(100,geometry.size.height-18)),alignment:.top)
+                    }.environment(\.layoutDirection,.leftToRight).padding(.horizontal,8).padding(.top,8)
                 }
             }
         }
@@ -197,21 +206,28 @@ struct HomeView: View {
                 VStack(alignment:.leading,spacing:12) {
                     HStack {
                         VStack(alignment:.leading,spacing:4) {
-                            Text("مرحبًا بك!").font(.title.bold())
-                            Text("كل يوم خطوة نحو الإتقان").font(.subheadline)
+                            Text("مرحبًا يا بطل!").font(.title.bold())
+                            Text("أنا الأستاذ مازن. خطوة صغيرة اليوم، إنجاز كبير غدًا.").font(.subheadline).fixedSize(horizontal:false,vertical:true)
                         }
                         Spacer()
-                        Image(systemName:"brain.head.profile").font(.system(size:54,weight:.light)).foregroundStyle(.white)
+                        ProfessorMascot().frame(width:100,height:100)
                     }
                     Text("المستوى \(store.level)  •  \(store.xp) XP").font(.headline)
                     ProgressView(value:Double(store.xp%100),total:100).tint(.white)
                 }.padding(20).foregroundStyle(.white).background(
-                    LinearGradient(colors:[purple,aqua],startPoint:.topLeading,endPoint:.bottomTrailing),
+                    StudyTheme.hero,
                     in:RoundedRectangle(cornerRadius:24))
                 HStack(spacing:12) {
                     stat("هدف اليوم","\(store.today)/\(dailyGoal)","target",aqua)
                     stat("السلسلة","\(store.streak) يوم","flame.fill",orange)
                 }
+                NavigationLink {NotebookLaunch(topic:.multiply)} label:{
+                    HStack(spacing:12){
+                        Image(systemName:"book.pages.fill").font(.title2).foregroundStyle(purple).frame(width:50,height:50).background(purple.opacity(0.12),in:RoundedRectangle(cornerRadius:16))
+                        VStack(alignment:.leading,spacing:4){Text("افتح الدفتر الذكي").font(.headline);Text("اكتب مسألتك واتبع القلم خطوة بخطوة").font(.caption).foregroundStyle(.secondary)}
+                        Spacer();Image(systemName:"chevron.left").foregroundStyle(purple)
+                    }.panel()
+                }.buttonStyle(.plain).accessibilityIdentifier("home.notebook")
                 VStack(alignment:.leading,spacing:12) {
                     Text("ابدأ التعلم").font(.title3.bold())
                     LazyVGrid(columns:[GridItem(.adaptive(minimum:130),spacing:12)],spacing:12) {
@@ -235,7 +251,7 @@ struct HomeView: View {
                 }.buttonStyle(.plain)
             }.padding(18)
         }.navigationTitle("الرئيسية").navigationBarTitleDisplayMode(.inline)
-        .background(Color(uiColor:.systemGroupedBackground))
+        .background(StudyTheme.canvas)
     }
     func stat(_ title:String,_ value:String,_ icon:String,_ color:Color) -> some View {
         VStack(alignment:.leading,spacing:8) {
@@ -251,7 +267,7 @@ struct TopicCard: View {
         VStack(alignment:.leading,spacing:8) {
             Text(topic.symbol).font(.system(size:35,weight:.bold,design:.rounded))
             Text(topic.name).font(.headline).lineLimit(2)
-        }.foregroundStyle(.white).padding(16).frame(minHeight:110).frame(maxWidth:.infinity,alignment:.leading)
+        }.foregroundStyle(.white).padding(16).frame(minHeight:115).frame(maxWidth:.infinity,alignment:.leading)
             .background(topic.tint.gradient,in:RoundedRectangle(cornerRadius:20))
     }
 }
@@ -270,7 +286,7 @@ struct LearnView:View {
                 Text("تمارين مختلطة").font(.title3.bold())
                 NavigationLink {QuizSetup(topic:nil,table:nil)} label:{Label("اختبار شامل",systemImage:"shuffle").primaryButton()}
             }.padding(18)
-        }.navigationTitle("التعلم").background(Color(uiColor:.systemGroupedBackground))
+        }.navigationTitle("التعلم").background(StudyTheme.canvas)
     }
 }
 struct TopicView:View {
@@ -302,7 +318,7 @@ struct TopicView:View {
                 NavigationLink {NotebookLaunch(topic:topic)} label:{Label("طرق الحل • الدفتر الذكي",systemImage:"book.pages").primaryButton()}
                 NavigationLink {QuizSetup(topic:topic,table:nil)} label:{Label("اختبار شامل لهذا القسم",systemImage:"checkmark.seal").primaryButton()}
             }.padding(18)
-        }.navigationTitle(topic.name).background(Color(uiColor:.systemGroupedBackground))
+        }.navigationTitle(topic.name).background(StudyTheme.canvas)
     }
 }
 struct LessonView:View {
@@ -311,7 +327,9 @@ struct LessonView:View {
     @EnvironmentObject var store:StudyStore
     @AppStorage("focusMode") var focus = false
     @State private var revealAll = true
-    @State private var speech = AVSpeechSynthesizer()
+    @StateObject private var speech=TutorSpeech()
+    @AppStorage("tutorVoice") private var voice=""
+    @AppStorage("tutorRate") private var voiceRate=1.0
     @State private var group = 0
     @State private var gradual = false
     var body:some View {
@@ -323,6 +341,7 @@ struct LessonView:View {
                 Toggle("إظهار الإجابات",isOn:$revealAll).panel()
                 Toggle("حفظ تدريجي (3 مسائل)",isOn:$gradual).panel()
                 ForEach(shown,id:\.id){q in
+                    ViewThatFits(in:.horizontal){
                     HStack {
                         VStack(alignment:.leading,spacing:5){
                             Text(q.prompt + (revealAll ? " = "+q.displayAnswer : " = ؟"))
@@ -332,6 +351,12 @@ struct LessonView:View {
                         Spacer()
                         NotebookButton(question:q,title:"اشرح",compact:true)
                         Button{ store.favorite(q) } label:{Image(systemName:store.record.favorites.contains(where:{$0.id==q.id}) ? "star.fill":"star").foregroundStyle(orange)}.buttonStyle(.plain)
+                    }
+                    VStack(alignment:.leading,spacing:8){
+                        Text(q.prompt+(revealAll ? " = "+q.displayAnswer:" = ؟")).font(.system(.title2,design:.rounded).bold()).environment(\.layoutDirection,.leftToRight)
+                        if revealAll && !focus{Text(q.explanation).font(.caption).foregroundStyle(.secondary)}
+                        HStack{NotebookButton(question:q,title:"اشرح",compact:true);Spacer();Button{store.favorite(q)}label:{Image(systemName:store.record.favorites.contains(where:{$0.id==q.id}) ? "star.fill":"star").foregroundStyle(orange)}.buttonStyle(.plain)}
+                    }
                     }.panel()
                 }
                 if gradual {
@@ -343,18 +368,15 @@ struct LessonView:View {
                     NavigationLink { QuizView(title:"اختبار مجموعة الحفظ",questions:shown.shuffled(),mode:.choices,timeLimit:0) } label:{Text("اختبر المجموعة").primaryButton()}
                 }
                 Button {
-                    if speech.isSpeaking {speech.stopSpeaking(at:.immediate)}
-                    else {
-                        let utterance=AVSpeechUtterance(string:shown.map { "\($0.prompt) يساوي \($0.displayAnswer)" }.joined(separator:". "))
-                        utterance.voice=AVSpeechSynthesisVoice(language:"ar-SA");utterance.rate=0.43;speech.speak(utterance)
-                    }
-                } label:{Label("استمع للجدول",systemImage:"speaker.wave.2").frame(maxWidth:.infinity).padding()}
+                    if speech.busy {speech.stop()}
+                    else {speech.speak(shown.map { "\($0.prompt) يساوي \($0.displayAnswer)" }.joined(separator:". "),voice:voice,rate:voiceRate)}
+                } label:{Label(speech.busy ? "إيقاف الصوت":"استمع للجدول",systemImage:speech.busy ? "stop.circle":"speaker.wave.2").frame(maxWidth:.infinity).padding()}
                 NavigationLink {QuizSetup(topic:topic,table:topic.tableBased ? table:nil)} label:{Text("اختبر نفسي").primaryButton()}
             }.padding(18)
         }.navigationTitle(topic.tableBased ? "جدول \(table)" : "أمثلة \(topic.name)")
-        .background(Color(uiColor:.systemGroupedBackground))
+        .background(StudyTheme.canvas)
         .onAppear{store.lesson(topic.rawValue+"|"+String(table))}
-        .onDisappear{speech.stopSpeaking(at:.immediate)}
+        .onDisappear{speech.stop()}
     }
 }
 
@@ -394,7 +416,7 @@ struct QuizSetup:View {
                     start=true
                 } label:{Text("ابدأ الاختبار").primaryButton()}.buttonStyle(.plain)
             }
-        }.navigationTitle("إعداد الاختبار").navigationDestination(isPresented:$start){
+        }.navigationTitle("إعداد الاختبار").scrollContentBackground(.hidden).background(StudyTheme.canvas).navigationDestination(isPresented:$start){
             QuizView(title:topic?.name ?? "اختبار شامل",questions:questions,mode:mode,timeLimit:timed ? limit:0)
         }
     }
@@ -430,7 +452,7 @@ struct QuizView:View {
         ScrollView {
             VStack(spacing:18) {
                 if completed {
-                    Text(correct == questions.count ? "🏆" : "✨").font(.system(size:60))
+                    ProfessorMascot(happy:correct>0).frame(width:104,height:104)
                     Text(correct == questions.count ? "أداء رائع!" : "أحسنت، استمر!").font(.title.bold())
                     Text("\(correct) / \(questions.count)").font(.system(size:52,weight:.bold,design:.rounded)).foregroundStyle(purple)
                     HStack {
@@ -457,7 +479,7 @@ struct QuizView:View {
                     }
                     ProgressView(value:Double(index),total:Double(max(1,questions.count))).tint(purple)
                     VStack(spacing:12) {
-                        Text(q.topic.name).foregroundStyle(.secondary).font(.subheadline)
+                        Label(q.topic.name,systemImage:"sparkles").foregroundStyle(purple).font(.subheadline.bold())
                         Text(q.prompt+(q.prompt.contains("=") ? "" : " = ؟"))
                             .font(.system(size:40,weight:.bold,design:.rounded)).minimumScaleFactor(0.5).lineLimit(2)
                             .environment(\.layoutDirection,.leftToRight)
@@ -476,7 +498,7 @@ struct QuizView:View {
                         TextField("اكتب الإجابة",text:$input).font(.title2.bold()).keyboardType(.numbersAndPunctuation)
                             .multilineTextAlignment(.center).focused($focused).disabled(graded).panel()
                         Button {focused=false;grade()} label:{Text("تحقق من الإجابة").primaryButton()}.disabled(graded || Question.parse(input)==nil)
-                        Button{answerDrawing=true} label:{Label("اكتب بيدك",systemImage:"pencil.line")}.disabled(graded)
+                        Button{handwritingStatus="";answerDrawing=true} label:{Label("اكتب بيدك",systemImage:"pencil.line")}.disabled(graded)
                     }
                     if graded {
                         VStack(alignment:.leading,spacing:10){
@@ -493,7 +515,7 @@ struct QuizView:View {
                     }
                 } else {Text("لا توجد أسئلة.")}
             }.padding(18)
-        }.background(Color(uiColor:.systemGroupedBackground)).navigationTitle(title).navigationBarTitleDisplayMode(.inline)
+        }.background(StudyTheme.canvas).navigationTitle(title).navigationBarTitleDisplayMode(.inline)
         .onAppear {
             if !completed {store.examActive=examMode;if options.isEmpty{started=Date();questionStarted=Date();options=q?.options ?? []}}
         }
@@ -517,10 +539,11 @@ struct QuizView:View {
         let attempt=Attempt(date:Date(),question:q,input:input,correct:right,seconds:max(0,Date().timeIntervalSince(questionStarted)))
         entries.append(attempt);store.add(attempt);graded=true
         if haptic {UINotificationFeedbackGenerator().notificationOccurred(right ? .success:.error)}
+        if animations && !UIAccessibility.isReduceMotionEnabled { withAnimation(.easeInOut(duration:0.22)) { graded=true } }
     }
     func advance(){
         if index+1>=questions.count {finish();return}
-        index+=1;graded=false;input="";questionStarted=Date();options=q?.options ?? []
+        index+=1;graded=false;input="";drawing=PKDrawing();handwritingStatus="";questionStarted=Date();options=q?.options ?? []
     }
     func finish(){
         guard !completed else{return}
@@ -584,7 +607,7 @@ struct CoachView:View {
                     ForEach(store.record.favorites){q in HStack{Text(q.prompt+" = "+q.displayAnswer);Spacer();Button{store.favorite(q)}label:{Image(systemName:"star.fill").foregroundStyle(orange)}}.panel()}
                 }
             }.padding(18)
-        }.navigationTitle("المدرب").background(Color(uiColor:.systemGroupedBackground))
+        }.navigationTitle("المدرب").background(StudyTheme.canvas)
     }
 }
 
@@ -629,6 +652,15 @@ struct StatsView:View {
                     }
                     Text("الأخضر: صحيح • الأحمر: خطأ").font(.caption).foregroundStyle(.secondary)
                 }.panel()
+                Text("تقويم التدريب").font(.title3.bold())
+                StudyCalendar(attempts:store.record.attempts)
+                Text("إنجازاتك").font(.title3.bold())
+                LazyVGrid(columns:[GridItem(.adaptive(minimum:115),spacing:10)],spacing:10){
+                    achievement("البداية","star.fill",store.record.attempts.count>0)
+                    achievement("100 نقطة","bolt.fill",store.xp>=100)
+                    achievement("ثلاثة أيام","flame.fill",store.streak>=3)
+                    achievement("اختبار كامل","trophy.fill",store.record.sessions.contains{$0.score==100})
+                }
                 Text("خريطة الإتقان").font(.title3.bold())
                 ForEach(Topic.allCases){t in
                     VStack(alignment:.leading,spacing:6){
@@ -642,7 +674,14 @@ struct StatsView:View {
                     HStack{Text("#\(i+1)").bold().foregroundStyle(orange); VStack(alignment:.leading){Text(s.label).font(.headline);Text(s.date.formatted(date:.abbreviated,time:.shortened)).font(.caption).foregroundStyle(.secondary)};Spacer();Text("\(s.score)%").font(.headline).foregroundStyle(aqua)}.panel()
                 }
             }.padding(18)
-        }.navigationTitle("إنجازاتي").background(Color(uiColor:.systemGroupedBackground))
+        }.navigationTitle("إنجازاتي").background(StudyTheme.canvas)
+    }
+    func achievement(_ label:String,_ icon:String,_ earned:Bool)->some View{
+        VStack(spacing:7){
+            Image(systemName:earned ? icon:"lock.fill").font(.title2).foregroundStyle(earned ? orange:Color.secondary)
+            Text(label).font(.caption.bold()).multilineTextAlignment(.center)
+            Text(earned ? "مكتسب":"قريبًا").font(.caption2).foregroundStyle(.secondary)
+        }.padding(12).frame(maxWidth:.infinity).background(StudyTheme.card,in:RoundedRectangle(cornerRadius:17))
     }
 }
 
@@ -682,6 +721,9 @@ struct SettingsView:View {
                 Toggle("الاهتزاز عند الإجابة",isOn:$haptic)
                 Toggle("الاحتفالات والحركات",isOn:$animations)
             }
+            Section("صوت المعلم"){
+                VoiceSettings()
+            }
             Section("التدريب"){
                 Stepper("الهدف اليومي: \(dailyGoal) سؤال",value:$dailyGoal,in:5...100,step:5)
                 Toggle("وضع التركيز",isOn:$focusMode)
@@ -695,8 +737,8 @@ struct SettingsView:View {
                 Button{importFile=true}label:{Label("استعادة نسخة احتياطية",systemImage:"square.and.arrow.down")}
                 if !status.isEmpty{Text(status).font(.caption)}
             }
-            Section("حول التطبيق"){Text("MAZEN Math • 1.1.1");Text("يعمل محليًا، دون حساب أو اشتراك.").foregroundStyle(.secondary)}
-        }.navigationTitle("الإعدادات")
+            Section("حول التطبيق"){Text("MAZEN Math • 1.2.0");Text("يعمل محليًا، دون حساب أو اشتراك.").foregroundStyle(.secondary)}
+        }.navigationTitle("الإعدادات").scrollContentBackground(.hidden).background(StudyTheme.canvas)
         .fileExporter(isPresented:$export,document:backup,contentType:.json,defaultFilename:"MAZEN-Math-Backup"){result in
             switch result{case .success:status="تم تصدير النسخة.";case .failure:status="فشل تصدير النسخة."}
         }
@@ -705,8 +747,11 @@ struct SettingsView:View {
                 let url=try result.get()
                 let opened=url.startAccessingSecurityScopedResource()
                 defer{if opened{url.stopAccessingSecurityScopedResource()}}
-                restored=try JSONDecoder().decode(Record.self,from:Data(contentsOf:url))
-                confirmRestore=true
+                let data=try Data(contentsOf:url)
+                guard data.count<=30_000_000 else{throw CocoaError(.fileReadTooLarge)}
+                let decoded=try JSONDecoder().decode(Record.self,from:data)
+                guard decoded.isValid else{throw CocoaError(.fileReadCorruptFile)}
+                restored=decoded;confirmRestore=true
             }catch{status="الملف ليس نسخة احتياطية صالحة."}
         }
         .confirmationDialog("سيتم استبدال تقدمك الحالي بالنسخة المستوردة.",isPresented:$confirmRestore,titleVisibility:.visible){
@@ -719,11 +764,13 @@ struct SettingsView:View {
         if !enabled{center.removePendingNotificationRequests(withIdentifiers:["daily-practice"]);return}
         center.requestAuthorization(options:[.alert,.badge]){granted,_ in
             DispatchQueue.main.async{
-                if granted{
+                if granted && reminders{
                     let content=UNMutableNotificationContent();content.title="وقت تدريب MAZEN Math";content.body="مسائل قليلة اليوم تصنع فرقًا كبيرًا."
                     let trigger=UNCalendarNotificationTrigger(dateMatching:DateComponents(hour:19,minute:0),repeats:true)
-                    center.add(UNNotificationRequest(identifier:"daily-practice",content:content,trigger:trigger))
-                }else{reminders=false;status="يمكنك تفعيل الإشعارات من إعدادات الآيفون."}
+                    center.add(UNNotificationRequest(identifier:"daily-practice",content:content,trigger:trigger)){error in
+                        if error != nil {DispatchQueue.main.async{reminders=false;status="تعذر جدولة التذكير."}}
+                    }
+                }else if !granted{reminders=false;status="يمكنك تفعيل الإشعارات من إعدادات الآيفون."}
             }
         }
     }
@@ -761,11 +808,12 @@ struct DrawingPanel:View {
     let onClose:()->Void
     @State private var color:UIColor = .black
     @State private var eraser=false
+    @State private var clearDrawing=false
     var body:some View {
         VStack(spacing:8){
             HStack{
                 Text("الرسام").font(.headline);Spacer()
-                Button("مسح"){drawing=PKDrawing()}.font(.caption)
+                Button("مسح"){clearDrawing=true}.font(.caption)
                 Button(action:onClose){Image(systemName:"xmark.circle.fill").font(.title2)}.accessibilityLabel("إغلاق الرسام")
             }
             HStack(spacing:14){
@@ -776,66 +824,31 @@ struct DrawingPanel:View {
                     }.accessibilityLabel("لون القلم")
                 }
                 Spacer(minLength:0)
-                Button{eraser.toggle()}label:{Image(systemName:"eraser").foregroundStyle(eraser ? orange:purple)}
+                Button{eraser.toggle()}label:{Image(systemName:"eraser").foregroundStyle(eraser ? orange:purple)}.accessibilityLabel(eraser ? "القلم":"الممحاة")
             }
             DrawingCanvas(drawing:$drawing,color:color,eraser:eraser)
                 .clipShape(RoundedRectangle(cornerRadius:14))
                 .overlay(RoundedRectangle(cornerRadius:14).strokeBorder(Color.gray.opacity(0.25)))
-        }.padding(12).frame(maxHeight:.infinity).background(Color(uiColor:.systemGroupedBackground))
+        }.padding(12).frame(maxHeight:.infinity).background(StudyTheme.canvas)
+        .confirmationDialog("مسح محتوى الرسام؟",isPresented:$clearDrawing,titleVisibility:.visible){
+            Button("مسح الكل",role:.destructive){drawing=PKDrawing()}
+            Button("إلغاء",role:.cancel){}
+        }.accessibilityIdentifier("drawing.panel")
     }
 }
 
-// Recursive descent arithmetic parser. No runtime code execution.
-struct ArithmeticParser {
-    var chars:[Character]
-    var index=0
-    init(_ input:String){
-        let arabic=Array("٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹")
-        chars=Array(input.compactMap{ch -> Character? in
-            if let i=arabic.firstIndex(of:ch){return Character(String(i%10))}
-            switch ch{case "×","x","X":return "*";case "÷":return "/";case "−":return "-";case "٫",",":return ".";default:return ch.isWhitespace ? nil:ch}
-        })
-    }
-    mutating func run()->Double?{
-        guard let value=expression(),index==chars.count,value.isFinite else{return nil};return value
-    }
-    mutating func expression()->Double?{
-        guard var value=term() else{return nil}
-        while index<chars.count && (chars[index]=="+" || chars[index]=="-"){
-            let op=chars[index];index+=1;guard let other=term() else{return nil};value=op=="+" ? value+other:value-other
-        };return value
-    }
-    mutating func term()->Double?{
-        guard var value=factor() else{return nil}
-        while index<chars.count && (chars[index]=="*" || chars[index]=="/"){
-            let op=chars[index];index+=1;guard let other=factor() else{return nil}
-            if op=="/" && other==0{return nil};value=op=="*" ? value*other:value/other
-        };return value
-    }
-    mutating func factor()->Double?{
-        guard index<chars.count else{return nil}
-        if chars[index]=="-"{index+=1;guard let n=factor() else{return nil};return -n}
-        if chars[index]=="+"{index+=1;return factor()}
-        if chars[index]=="("{
-            index+=1;guard let n=expression(),index<chars.count,chars[index]==")" else{return nil};index+=1;return n
-        }
-        let start=index
-        while index<chars.count && (chars[index].isNumber || chars[index]=="."){index+=1}
-        guard index>start else{return nil}
-        return Double(String(chars[start..<index]))
-    }
-}
 struct CalculatorView:View{
     let onClose:()->Void
     @State private var expression=""
     @State private var answer=""
-    let keys=["C","⌫","(",")","7","8","9","÷","4","5","6","×","1","2","3","−","0",".","=","+"]
+    let keys=["C","⌫","(",")","√","^","%","÷","7","8","9","×","4","5","6","−","1","2","3","+","0",".","="]
     var body:some View{
+        ScrollView(.vertical){
         VStack(spacing:8){
-            HStack{Text("الحاسبة").font(.headline);Spacer();Button(action:onClose){Image(systemName:"xmark.circle.fill")}}
+            HStack{Text("الحاسبة").font(.headline);Spacer();Button(action:onClose){Image(systemName:"xmark.circle.fill")}.accessibilityLabel("إغلاق الحاسبة")}
             VStack(alignment:.trailing,spacing:3){
                 Text(expression.isEmpty ? "0":expression).font(.subheadline.monospacedDigit()).lineLimit(2)
-                Text(answer).font(.title2.bold().monospacedDigit()).lineLimit(1)
+                Text(answer).font(.title2.bold().monospacedDigit()).lineLimit(1).accessibilityIdentifier("calculator.result")
             }.frame(maxWidth:.infinity,alignment:.trailing).padding(8).background(Color.secondary.opacity(0.09),in:RoundedRectangle(cornerRadius:10))
             LazyVGrid(columns:Array(repeating:GridItem(.flexible(),spacing:4),count:4),spacing:4){
                 ForEach(keys,id:\.self){key in
@@ -846,7 +859,9 @@ struct CalculatorView:View{
                     }.buttonStyle(.plain)
                 }
             }
-        }.padding(10).background(.regularMaterial,in:RoundedRectangle(cornerRadius:18)).shadow(radius:7)
+        }.padding(10)
+        }.background(.regularMaterial,in:RoundedRectangle(cornerRadius:18)).shadow(radius:7)
+        .environment(\.layoutDirection,.leftToRight).accessibilityIdentifier("calculator.panel")
     }
     func press(_ key:String){
         if key=="C"{expression="";answer=""}
@@ -895,21 +910,28 @@ struct ScannerView:View{
                 Button{
                     let text=expression.components(separatedBy:"=").first ?? expression
                     var parser=ArithmeticParser(text)
-                    result=parser.run().map{"الناتج = "+Question.format($0)} ?? "تحقق من النص. يدعم الجمع والطرح والضرب والقسمة والأقواس."
+                    result=parser.run().map{"الناتج = "+Question.format($0)} ?? "تحقق من النص. يدعم الجمع والطرح والضرب والقسمة والأسس والجذور والأقواس والنسبة المئوية."
                 }label:{Text("احسب").primaryButton()}
                 if !result.isEmpty{Text(result).font(.headline).panel()}
             }.padding(18)
-        }.navigationTitle("مسح مسألة").background(Color(uiColor:.systemGroupedBackground))
+        }.navigationTitle("مسح مسألة").background(StudyTheme.canvas)
         .sheet(isPresented:$showPicker){CameraPicker(source:source,onImage:read)}
     }
     func read(_ image:UIImage){
         guard let cg=image.cgImage else{result="تعذرت قراءة الصورة.";return}
         let request=VNRecognizeTextRequest()
         request.recognitionLevel = .accurate
+        if let languages=try? request.supportedRecognitionLanguages(),languages.contains("ar-SA"){request.recognitionLanguages=["ar-SA","en-US"]}
         do{
-            try VNImageRequestHandler(cgImage:cg).perform([request])
+            let orientation:CGImagePropertyOrientation
+            switch image.imageOrientation {
+            case .up:orientation = .up;case .down:orientation = .down;case .left:orientation = .left;case .right:orientation = .right
+            case .upMirrored:orientation = .upMirrored;case .downMirrored:orientation = .downMirrored;case .leftMirrored:orientation = .leftMirrored;case .rightMirrored:orientation = .rightMirrored
+            @unknown default:orientation = .up
+            }
+            try VNImageRequestHandler(cgImage:cg,orientation:orientation).perform([request])
             let lines=request.results?.compactMap{$0.topCandidates(1).first?.string} ?? []
-            expression=lines.first(where:{$0.contains("+") || $0.contains("×") || $0.contains("÷") || $0.contains("-") || $0.contains("*") || $0.contains("/")}) ?? lines.first ?? ""
+            expression=lines.first(where:{$0.contains("+") || $0.contains("×") || $0.contains("÷") || $0.contains("-") || $0.contains("*") || $0.contains("/") || $0.contains("√") || $0.contains("^")}) ?? lines.first ?? ""
             result=expression.isEmpty ? "لم أتعرف على نص واضح.":"راجع المسألة ثم اضغط احسب."
         }catch{result="تعذر التعرف على النص."}
     }

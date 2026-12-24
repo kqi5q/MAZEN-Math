@@ -16,6 +16,7 @@ struct NotebookStep {
     let detail:String
     var checkPrompt:String? = nil
     var checkAnswer:String? = nil
+    var needsVerification:Bool { checkPrompt != nil && checkAnswer != nil }
 }
 struct NotebookPlan {
     let question:Question
@@ -26,7 +27,9 @@ struct NotebookPlan {
     static func digits(_ n:Int)->[Int]{String(n).reversed().compactMap{Int(String($0))}}
     static func integerPair(_ q:Question)->(Int,Int)? {
         guard !q.prompt.contains("?"), !q.prompt.contains("."), !q.prompt.contains("%"), !q.prompt.contains("=") else{return nil}
-        let parts=q.prompt.components(separatedBy:CharacterSet(charactersIn:"×÷+−-")).map{$0.trimmingCharacters(in:.whitespaces)}
+        let symbols: String
+        switch q.topic {case .multiply:symbols="×";case .divide:symbols="÷";case .add,.mental:symbols="+";case .subtract:symbols="−-";default:return nil}
+        let parts=q.prompt.components(separatedBy:CharacterSet(charactersIn:symbols)).map{$0.trimmingCharacters(in:.whitespaces)}
         guard parts.count==2,let a=Int(parts[0]),let b=Int(parts[1]),a>=0,b>=0,a<=999999,b<=999999 else{return nil}
         return(a,b)
     }
@@ -175,8 +178,8 @@ struct NotebookPlan {
         var remainder=0,quotient=0
         for (i,d) in ds.enumerated(){
             let col=last-ds.count+1+i,row=3+i*3,current=remainder*10+d
+            steps.append(step(grid,i==0 ? "ابدأ بالرقم الأول":"أنزل الرقم التالي","ننزل \(d) بجوار الباقي \(remainder)، فيصبح العدد الحالي \(current).",[c(2,col),c(row,col)],[NotebookArrow(from:c(2,col),to:c(row,col))],"ما العدد الحالي بعد الإنزال؟",String(current)))
             write(current,row,col,&grid)
-            steps.append(step(grid,i==0 ? "ابدأ بالرقم الأول":"أنزل الرقم التالي","ننزل \(d) بجوار الباقي \(remainder)، فيصبح العدد الحالي \(current).",[c(2,col),c(row,col)],[NotebookArrow(from:c(2,col),to:c(row,col))]))
             let digit=current/b,product=digit*b
             quotient=quotient*10+digit
             steps.append(step(grid,"اقسم","كم مرة يدخل \(b) في \(current) دون أن نتجاوزه؟ \(digit) مرات.",[c(row,col)],[NotebookArrow(from:c(row,col),to:c(0,col))],"ما رقم خارج القسمة؟",String(digit)))
@@ -184,56 +187,60 @@ struct NotebookPlan {
             grid[row+1][0]="−"
             steps.append(step(grid,"اضرب واكتب تحت العدد","نضرب \(digit) × \(b) = \(product)، ونكتب \(product) أسفل \(current) استعدادًا للطرح.",[c(0,col),c(row+1,col)],[NotebookArrow(from:c(0,col),to:c(row+1,col))]))
             remainder=current-product
+            steps.append(step(grid,"اطرح","\(current) − \(product) = \(remainder).",[c(row,col),c(row+1,col)],[NotebookArrow(from:c(row+1,col),to:c(row+2,col))],"ما الباقي الآن؟",String(remainder)))
             write(remainder,row+2,col,&grid)
-            steps.append(step(grid,"اطرح","\(current) − \(product) = \(remainder). "+(i+1<ds.count ? "ننزل الرقم التالي.":"انتهت الأرقام."),[c(row,col),c(row+1,col),c(row+2,col)],[NotebookArrow(from:c(row+1,col),to:c(row+2,col))],"ما الباقي الآن؟",String(remainder)))
+            steps.append(step(grid,"اكتب الباقي",i+1<ds.count ? "نكتب الباقي \(remainder) ثم ننزل الرقم التالي.":"انتهت الأرقام؛ الباقي \(remainder).",[c(row+2,col)]))
         }
         let desc = remainder==0 ? "خارج القسمة \(quotient)، والباقي صفر." : "خارج القسمة الصحيح \(quotient) والباقي \(remainder). ويمكن كتابة الناتج \(quotient) + \(remainder)/\(b) ≈ \(q.displayAnswer)."
         steps.append(step(grid,"النتيجة",desc))
         return .init(question:q,steps:steps,summary:"اقسم، اضرب، اطرح، ثم أنزل الرقم التالي؛ كرر حتى تنتهي الأرقام. \(desc)")
     }
     static func conceptual(_ q:Question)->NotebookPlan{
-        let nums=q.prompt.split(whereSeparator:{!("0123456789.".contains($0))}).compactMap{Double($0)}
+        let nums=q.prompt.split(whereSeparator:{!("0123456789.".contains($0))}).compactMap{Double($0)}.filter{$0.isFinite && $0>=0 && $0<=999999}
         var rows=[[q.prompt],[""],[""],[""]]
         var steps=[step(rows,"اقرأ المسألة",q.topic.tip)]
         var reason=q.explanation
-        switch q.topic{
-        case .fractions where nums.count==4:
-            let a=Int(nums[0]),b=Int(nums[1]),c=Int(nums[2]),d=Int(nums[3])
-            let denominator=b*d
-            if b==d {
-                rows[1]=["\(a)/\(b) + \(c)/\(b)"]
-                steps.append(step(rows,"المقامات متساوية","المقامان \(b)، إذن نجمع البسطين فقط."))
-                rows[2]=["(\(a)+\(c))/\(b) = \(a+c)/\(b)"]
-                reason="نجمع البسطين \(a) + \(c) = \(a+c) ونبقي المقام \(b)، ثم نبسّط."
+        func ask(_ title:String,_ detail:String,_ prompt:String,_ answer:Double?,_ written:String){
+            if let answer,answer.isFinite {
+                steps.append(step(rows,title,detail,[],[],prompt,Question.format(answer)))
             }else{
-                rows[1]=["\(a*d)/\(denominator) + \(c*b)/\(denominator)"]
-                steps.append(step(rows,"وحّد المقام","نضرب البسط والمقام في العدد نفسه لكل كسر حتى يصبح المقام \(denominator)."))
-                rows[2]=["\(a*d+c*b)/\(denominator)"]
-                reason="نجمع البسطين ونبقي المقام المشترك."
+                steps.append(step(rows,title,detail))
             }
-        case .decimals where nums.count==2:
-            rows[1]=[Question.format(nums[0])+" + "+Question.format(nums[1])]
-            steps.append(step(rows,"حاذِ الفواصل","نرتب الفاصلة العشرية تحت الفاصلة، ونضيف أصفارًا فقط للمحاذاة."))
-            rows[2]=[q.explanation]
-        case .percent where nums.count>=2:
-            rows[1]=["\(Question.format(nums[0])) ÷ 100 = \(Question.format(nums[0]/100))"]
-            steps.append(step(rows,"حوّل النسبة","نقسم النسبة المئوية على 100 لتحويلها إلى عدد عشري."))
-            rows[2]=["\(Question.format(nums[0]/100)) × \(Question.format(nums[1]))"]
-            reason="نضرب العدد العشري في العدد المطلوب."
-        case .powers where nums.count>=1:
-            rows[1]=["\(Question.format(nums[0])) × \(Question.format(nums[0]))"]
-            steps.append(step(rows,"حوّل التربيع إلى ضرب","الأس 2 يعني ضرب العدد في نفسه."))
-            rows[2]=[q.explanation]
-        case .roots:
-            rows[1]=[q.explanation];steps.append(step(rows,"ابحث عن العدد","نبحث عن العدد الذي يحقق العدد داخل الجذر عند ضربه في نفسه."))
-        case .equations:
-            rows[1]=[q.explanation];steps.append(step(rows,"اعزل x","نفذ العملية العكسية على الطرفين؛ نطرح الحد المضاف."))
-        case .order:
-            rows[1]=[q.explanation];steps.append(step(rows,"ابدأ بالضرب","الضرب أسبق من الجمع، لذلك نحسبه أولًا."))
-        default:
-            rows[1]=[q.explanation];steps.append(step(rows,"طبق القاعدة",q.topic.tip))
+            let row=rows[1][0].isEmpty ? 1:2
+            rows[row]=[written]
+            steps.append(step(rows,"اكتب الخطوة",detail))
         }
-        steps.append(step(rows,"احسب",reason))
+        func fmt(_ n:Double)->String { Question.format(n) }
+        switch q.topic{
+        case .fractions where nums.count==4 && nums[1]>0 && nums[3]>0:
+            let a=Int(nums[0]),b=Int(nums[1]),c=Int(nums[2]),d=Int(nums[3])
+            let denom=b==d ? b:b*d
+            let left=b==d ? a:a*d, right=b==d ? c:c*b
+            ask("وحّد المقام",b==d ? "المقامان متساويان: \(b).":"نضرب المقامين لنحصل على مقام مشترك \(denom).","ما المقام المشترك؟",Double(denom),"\(left)/\(denom) + \(right)/\(denom)")
+            ask("اجمع البسطين","\(left) + \(right) = \(left+right). المقام يبقى ثابتًا.","كم مجموع البسطين؟",Double(left+right),"\(left+right)/\(denom)")
+            reason="نجمع البسطين ونبقي المقام المشترك، ثم نبسّط الكسر."
+        case .decimals where nums.count==2:
+            ask("حاذِ الفواصل","نرتّب الفاصلتين في عمود واحد ثم نجمع الأعشار.","ما حاصل جمع العددين؟",q.answer,"\(fmt(nums[0])) + \(fmt(nums[1]))")
+            reason=q.explanation
+        case .percent where nums.count>=2:
+            ask("حوّل النسبة","\(fmt(nums[0])) ÷ 100 = \(fmt(nums[0]/100)).","ما النسبة في صورة عدد عشري؟",nums[0]/100,"\(fmt(nums[0])) ÷ 100 = \(fmt(nums[0]/100))")
+            ask("اضرب في العدد","نضرب العدد العشري في \(fmt(nums[1])).","ما الناتج؟",q.answer,"\(fmt(nums[0]/100)) × \(fmt(nums[1]))")
+        case .ratios where nums.count>=3 && nums[0]>0:
+            let factor=nums[2]/nums[0]
+            ask("حدد معامل التناسب","نقسم الحد الجديد على الحد الأصلي: \(fmt(nums[2])) ÷ \(fmt(nums[0])) = \(fmt(factor)).","بكم تضاعف الطرف الأول؟",factor,"\(fmt(nums[2])) ÷ \(fmt(nums[0]))")
+            ask("اضرب الطرف الثاني","نضرب \(fmt(nums[1])) في المعامل نفسه.","ما الطرف المجهول؟",q.answer,"\(fmt(nums[1])) × \(fmt(factor))")
+        case .powers where nums.count>=1:
+            ask("حوّل التربيع إلى ضرب","الأس 2 يعني ضرب العدد في نفسه.","كم يساوي مربع العدد؟",q.answer,"\(fmt(nums[0])) × \(fmt(nums[0]))")
+        case .roots:
+            ask("ابحث عن العدد","الجذر هو العدد الذي نضربه في نفسه لنحصل على العدد الأصلي.","ما الجذر التربيعي؟",q.answer,q.explanation)
+        case .equations where nums.count>=2:
+            ask("اعزل المجهول","نطرح الحد المضاف من طرفي المعادلة.","ما قيمة المجهول؟",q.answer,q.explanation)
+        case .order where nums.count>=3:
+            ask("ابدأ بالضرب","نحسب الضرب أولًا: \(fmt(nums[1])) × \(fmt(nums[2])) = \(fmt(nums[1]*nums[2])).","ما حاصل الضرب؟",nums[1]*nums[2],"\(fmt(nums[1])) × \(fmt(nums[2]))")
+            ask("ثم اجمع","نضيف العدد الأول إلى ناتج الضرب.","ما المجموع النهائي؟",q.answer,q.explanation)
+        default:
+            ask("طبق القاعدة",q.explanation,"ما الناتج بعد تطبيق القاعدة؟",q.answer,q.explanation)
+        }
         rows[3]=["= "+q.displayAnswer]
         steps.append(step(rows,"النتيجة","الإجابة الصحيحة هي \(q.displayAnswer)."))
         return .init(question:q,steps:steps,summary:reason)
@@ -264,27 +271,10 @@ struct NotebookPlan {
         return Practice.make(q.topic,13,7,reverse:q.prompt.contains("?"))
     }
     static func diagnosis(_ q:Question,_ input:String)->String{
-        guard let value=Question.parse(input),value.isFinite else{return "لم تصل إجابة رقمية كاملة. نراجع المسألة الأصلية ثم نطبقها من جديد."}
-        if q.accepts(input){return "إجابتك صحيحة. راجع الخطوات لتثبيت الطريقة."}
-        if let (a,b)=integerPair(q){
-            if q.topic == .multiply && b>=10{
-                let unshifted=digits(b).reduce(0){$0+a*$1}
-                if abs(value-Double(unshifted))<0.000001{return "إجابتك تتفق مع نواتج الضرب دون إزاحة المنازل؛ قد تكون نسيت صفر العشرات. سنراجع الصف الثاني."}
-                if abs(value-Double(a*(b%10)))<0.000001{return "إجابتك تساوي حاصل ضرب الآحاد فقط؛ ربما لم تضرب رقم العشرات."}
-            }
-            if q.topic == .add{
-                let ad=digits(a),bd=digits(b);var base=1,total=0
-                for i in 0..<max(ad.count,bd.count){let x=i<ad.count ? ad[i]:0,y=i<bd.count ? bd[i]:0;total+=(x+y)%10*base;base*=10}
-                if abs(value-Double(total))<0.000001{return "إجابتك تشبه الجمع دون ترحيل الحمل. سنراجع خطوة حمل العشرة."}
-            }
-            if q.topic == .subtract && a>=b{
-                let ad=digits(a),bd=digits(b);var base=1,total=0
-                for i in 0..<max(ad.count,bd.count){let x=i<ad.count ? ad[i]:0,y=i<bd.count ? bd[i]:0;total+=abs(x-y)*base;base*=10}
-                if abs(value-Double(total))<0.000001{return "يبدو أن الإجابة تشبه طرح الأصغر من الأكبر في كل عمود دون استلاف. سنراجع الاستلاف الصحيح."}
-            }
-        }
-        return "إجابتك \(input) تختلف عن الناتج الصحيح \(q.displayAnswer). لا يمكن تحديد خطوة الخطأ من الناتج وحده؛ جرّب أسئلة التحقق داخل الشرح لمعرفة أين تعثرت."
+        if q.accepts(input){return "إجابتك صحيحة. راجع خطوات الحل لتثبيت الطريقة."}
+        return "لا يمكن تحديد سبب الخطأ من الإجابة النهائية وحدها. سنختبر كل خطوة قبل كشف حلّها؛ عندها نعرف أول خطوة تحتاج إلى تدريب."
     }
+
 }
 
 // Pure layout model used by the Canvas and regression tests. The grid fits
@@ -300,5 +290,11 @@ struct NotebookLayout {
         cellWidth=min(44,max(0.1,(safeWidth-padding*2)/Double(count)))
         totalWidth=cellWidth*Double(count)
         originX=(safeWidth-totalWidth)/2
+    }
+}
+
+struct NotebookProgress {
+    static func canAdvance(writingComplete:Bool,speechComplete:Bool,requiresAnswer:Bool,answered:Bool)->Bool {
+        writingComplete && speechComplete && (!requiresAnswer || answered)
     }
 }

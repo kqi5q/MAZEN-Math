@@ -1,18 +1,26 @@
 name: Build MAZEN Math IPA
 on:
   push:
-    branches: [main, master]
+    branches: [main, master, 'release/mazen-math-1.2.0']
   workflow_dispatch:
 permissions:
   contents: read
 jobs:
+  core-linux:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify Swift availability
+        run: swiftc --version
+      - name: Test arithmetic, notebook, voice text and backups
+        run: swiftc App/MathCore.swift App/NotebookCore.swift Tests/main.swift -o /tmp/math-tests && /tmp/math-tests
   ipa:
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
       - name: Install XcodeGen
         run: brew install xcodegen
-      - name: Verify arithmetic core
+      - name: Verify arithmetic and notebook core
         run: swiftc App/MathCore.swift App/NotebookCore.swift Tests/main.swift -o /tmp/math-tests && /tmp/math-tests
       - name: Generate Xcode project
         run: xcodegen generate
@@ -25,10 +33,31 @@ jobs:
           cp -R DerivedData/Build/Products/Release-iphoneos/MAZENMath.app Payload/
           test -x Payload/MAZENMath.app/MAZENMath
           test -f Payload/MAZENMath.app/Info.plist
-          test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' Payload/MAZENMath.app/Info.plist)" = "1.1.1"
-          /usr/bin/zip -qry MAZEN-Math-v1.1.1.ipa Payload
-          unzip -t MAZEN-Math-v1.1.1.ipa
+          test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' Payload/MAZENMath.app/Info.plist)" = "1.2.0"
+          test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleVersion' Payload/MAZENMath.app/Info.plist)" = "4"
+          lipo -archs Payload/MAZENMath.app/MAZENMath | grep arm64
+          /usr/bin/zip -qry MAZEN-Math-v1.2.0.ipa Payload
+          unzip -t MAZEN-Math-v1.2.0.ipa
+          shasum -a 256 MAZEN-Math-v1.2.0.ipa > MAZEN-Math-v1.2.0.sha256
       - uses: actions/upload-artifact@v4
         with:
-          name: MAZEN-Math-v1.1.1
-          path: MAZEN-Math-v1.1.1.ipa
+          name: MAZEN-Math-v1.2.0
+          path: |
+            MAZEN-Math-v1.2.0.ipa
+            MAZEN-Math-v1.2.0.sha256
+      - name: Native iOS simulator smoke tests
+        run: |
+          set -o pipefail
+          mkdir -p UIResults
+          xcrun simctl list devices available -j > UIResults/devices.json
+          DEVICE=$(python3 -c 'import json; d=json.load(open("UIResults/devices.json"))["devices"]; devices=[x for key,vals in d.items() if "iOS" in key for x in vals if x.get("isAvailable") and "iPhone" in x["name"]]; print(next((x["udid"] for x in devices if x["name"]=="iPhone 16"),devices[0]["udid"] if devices else ""))')
+          test -n "$DEVICE"
+          xcrun simctl boot "$DEVICE" || true
+          xcrun simctl bootstatus "$DEVICE" -b
+          xcodebuild -project MAZENMath.xcodeproj -scheme MAZENMath -configuration Debug -destination "platform=iOS Simulator,id=$DEVICE" -derivedDataPath SimulatorData -resultBundlePath UIResults/smoke.xcresult -parallel-testing-enabled NO CODE_SIGNING_ALLOWED=NO test | tee UIResults/smoke.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: native-ui-test-results
+          path: UIResults/
+          if-no-files-found: ignore
