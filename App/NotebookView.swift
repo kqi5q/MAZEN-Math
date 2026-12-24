@@ -316,7 +316,7 @@ struct NotebookPaper:View{
                         Text(frame.grid[r].isEmpty ? "":displayed(r,0)).font(.system(size:r==0 ? 27:21,weight:.medium,design:.serif))
                             .foregroundStyle(notebookInk).multilineTextAlignment(.center).frame(maxWidth:.infinity)
                     }
-                }.padding(20).frame(maxWidth:.infinity).background(paper,in:RoundedRectangle(cornerRadius:14))
+                }.padding(20).frame(maxWidth:.infinity).background { paper.clipShape(RoundedRectangle(cornerRadius:14)) }
             }else{
                 ScrollView([.horizontal,.vertical],showsIndicators:true){
                     ZStack(alignment:.topLeading){
