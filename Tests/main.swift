@@ -29,3 +29,24 @@ for t in Topic.allCases {
     }
 }
 print("Passed \(checks) arithmetic checks")
+for topic in [Topic.add,.subtract,.multiply,.divide] {
+    for (a,b) in [(53,62),(22,24),(502,178),(1000,999),(12,7),(0,5),(999999,999999)] {
+        guard let q=NotebookPlan.custom(topic,a,b) else {preconditionFailure("Missing question")}
+        let p=NotebookPlan.make(q)
+        check(p.steps.count>2)
+        check(p.summary.count>10)
+        for step in p.steps {
+            for cell in step.highlights {
+                check(step.grid.indices.contains(cell.row))
+                check(step.grid[cell.row].indices.contains(cell.column))
+            }
+        }
+        check(p.steps.last!.detail.contains(q.displayAnswer) || topic == .divide)
+        check(NotebookPlan.similar(to:q).id != q.id)
+    }
+}
+check(NotebookPlan.custom(.divide,12,0)==nil)
+check(NotebookPlan.diagnosis(NotebookPlan.custom(.multiply,53,62)!,"424").contains("صفر العشرات"))
+check(NotebookPlan.diagnosis(NotebookPlan.custom(.add,29,38)!,"57").contains("الحمل"))
+check(NotebookPlan.diagnosis(NotebookPlan.custom(.subtract,52,38)!,"26").contains("استلاف"))
+print("Passed \(checks) total arithmetic and notebook checks")

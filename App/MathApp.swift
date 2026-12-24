@@ -299,6 +299,7 @@ struct TopicView:View {
                 } else {
                     NavigationLink {LessonView(topic:topic,table:1)} label:{Label("أمثلة وشرح",systemImage:"book").primaryButton()}
                 }
+                NavigationLink {NotebookLaunch(topic:topic)} label:{Label("طرق الحل • الدفتر الذكي",systemImage:"book.pages").primaryButton()}
                 NavigationLink {QuizSetup(topic:topic,table:nil)} label:{Label("اختبار شامل لهذا القسم",systemImage:"checkmark.seal").primaryButton()}
             }.padding(18)
         }.navigationTitle(topic.name).background(Color(uiColor:.systemGroupedBackground))
@@ -329,6 +330,7 @@ struct LessonView:View {
                             if revealAll && !focus{Text(q.explanation).font(.caption).foregroundStyle(.secondary)}
                         }
                         Spacer()
+                        NotebookButton(question:q,title:"اشرح",compact:true)
                         Button{ store.favorite(q) } label:{Image(systemName:store.record.favorites.contains(where:{$0.id==q.id}) ? "star.fill":"star").foregroundStyle(orange)}.buttonStyle(.plain)
                     }.panel()
                 }
@@ -442,7 +444,7 @@ struct QuizView:View {
                             Image(systemName:a.correct ? "checkmark.circle.fill":"xmark.circle.fill").foregroundStyle(a.correct ? .green:.red)
                             VStack(alignment:.leading){
                                 Text(a.question.prompt+" = "+a.question.displayAnswer).font(.headline).environment(\.layoutDirection,.leftToRight)
-                                if !a.correct{Text("إجابتك: "+a.input).font(.caption);Text(a.question.explanation).font(.caption).foregroundStyle(.secondary)}
+                                if !a.correct{Text("إجابتك: "+a.input).font(.caption);Text(a.question.explanation).font(.caption).foregroundStyle(.secondary);NotebookButton(question:a.question,wrongAnswer:a.input,title:"اشرح خطأي",compact:true)}
                             };Spacer()
                         }.panel()
                     }
@@ -481,6 +483,9 @@ struct QuizView:View {
                             Text(q.accepts(input) ? "إجابة صحيحة! ممتاز 👏":"لا بأس، الجواب الصحيح: "+q.displayAnswer)
                                 .font(.headline).foregroundStyle(q.accepts(input) ? .green:.red)
                             Text(q.explanation).font(.subheadline)
+                            if !q.accepts(input) && timeLimit==0 {
+                                NotebookButton(question:q,wrongAnswer:input,title:"اشرح لي أين أخطأت")
+                            }
                             Button {advance()} label:{Text(index+1==questions.count ? "عرض النتيجة":"السؤال التالي").primaryButton()}
                         }.panel()
                     } else {
@@ -569,6 +574,7 @@ struct CoachView:View {
                         HStack{Text(m.question.prompt+" = "+m.question.displayAnswer).font(.headline).environment(\.layoutDirection,.leftToRight);Spacer();Image(systemName:m.mastered ? "checkmark.seal.fill":"exclamationmark.circle").foregroundStyle(m.mastered ? .green:orange)}
                         Text("آخر إجابة: \(m.lastAnswer) • أخطاء: \(m.failures)").font(.caption)
                         Text(m.question.explanation).font(.caption).foregroundStyle(.secondary)
+                        NotebookButton(question:m.question,wrongAnswer:m.lastAnswer,title:"حل المسألة خطوة بخطوة",compact:true)
                         Text(m.due<=Date() ? "حان وقت المراجعة" : "المراجعة التالية: "+m.due.formatted(date:.abbreviated,time:.omitted)).font(.caption).foregroundStyle(purple)
                     }.panel()
                 }
@@ -689,7 +695,7 @@ struct SettingsView:View {
                 Button{importFile=true}label:{Label("استعادة نسخة احتياطية",systemImage:"square.and.arrow.down")}
                 if !status.isEmpty{Text(status).font(.caption)}
             }
-            Section("حول التطبيق"){Text("MAZEN Math • 1.0.0");Text("يعمل محليًا، دون حساب أو اشتراك.").foregroundStyle(.secondary)}
+            Section("حول التطبيق"){Text("MAZEN Math • 1.1.0");Text("يعمل محليًا، دون حساب أو اشتراك.").foregroundStyle(.secondary)}
         }.navigationTitle("الإعدادات")
         .fileExporter(isPresented:$export,document:backup,contentType:.json,defaultFilename:"MAZEN-Math-Backup"){result in
             switch result{case .success:status="تم تصدير النسخة.";case .failure:status="فشل تصدير النسخة."}
